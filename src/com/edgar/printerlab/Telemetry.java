@@ -7,7 +7,7 @@ import java.util.regex.*;
 public final class Telemetry {
  public final String machine,firmware,volume,state,moveMode,led,endstops,x,y,z,nozzle,nozzleTarget,bed,bedTarget,progress;
  public final int acknowledged; public final boolean released; public final boolean complete;
- public final boolean coldBed;
+ public final boolean coldBed; public final boolean idleByteCounter, currentFileKnown, currentFileEmpty;
  private static String read(Map<String,String> m,String key){String v=m.get(key);return Protocol.accepted(v)?v:"";}
  private static String match(String text,String pattern,int group){Matcher m=Pattern.compile(pattern,Pattern.CASE_INSENSITIVE|Pattern.MULTILINE).matcher(text);return m.find()?m.group(group).trim():"";}
  private static String value(String s){return s.isEmpty()?"—":s;}
@@ -26,6 +26,12 @@ public final class Telemetry {
   nozzle=value(match(temp,"\\bT0:\\s*"+N+"\\s*/\\s*"+N,1));nozzleTarget=value(match(temp,"\\bT0:\\s*"+N+"\\s*/\\s*"+N,2));
   bed=value(match(temp,"\\bB:\\s*"+N+"\\s*/\\s*"+N,1));bedTarget=value(match(temp,"\\bB:\\s*"+N+"\\s*/\\s*"+N,2));
   boolean cold=false;try{cold=Double.parseDouble(bed)<5;}catch(NumberFormatException ignored){}coldBed=cold;
+  // The 0/100 counter is observed during both idle and touchscreen PAUSED states.
+  // It is not sufficient by itself to prove that no print job exists.
+  String printed=match(bytes,"SD printing byte\\s+(\\d+)\\s*/\\s*(\\d+)",1), totalBytes=match(bytes,"SD printing byte\\s+(\\d+)\\s*/\\s*(\\d+)",2);
+  idleByteCounter="0".equals(printed)&&"100".equals(totalBytes);
+  Matcher file=Pattern.compile("(?im)^CurrentFile:[ \t]*([^\\r\\n]*)").matcher(status);
+  currentFileKnown=file.find(); currentFileEmpty=currentFileKnown&&file.group(1).trim().isEmpty();
   String progressValue="—";
   if("READY".equalsIgnoreCase(state))progressValue="Idle (READY)";
   else {String a=match(bytes,"SD printing byte\\s+(\\d+)\\s*/\\s*(\\d+)",1),b=match(bytes,"SD printing byte\\s+(\\d+)\\s*/\\s*(\\d+)",2);try{long done=Long.parseLong(a),total=Long.parseLong(b);if(total>0&&done<=total)progressValue=String.format(Locale.US,"%.1f%% (file bytes)",100.0*done/total);}catch(NumberFormatException ignored){}}
@@ -33,5 +39,5 @@ public final class Telemetry {
   int count=0;for(String q:Protocol.QUERIES)if(Protocol.accepted(replies.get(q)))count++;acknowledged=count;
   released=Protocol.controlReleased(replies.get("~M602"));complete=count==Protocol.QUERIES.length&&released&&Protocol.controlGranted(replies.get("Session"));
  }
- public String summary(){return "ack="+acknowledged+"/5; release="+released+"; state="+state+"; nozzle="+nozzle+"/"+nozzleTarget+"; bed="+bed+"/"+bedTarget+"; XYZ="+x+","+y+","+z+"; progress="+progress;}
+ public String summary(){return "ack="+acknowledged+"/5; release="+released+"; state="+state+"; nozzle="+nozzle+"/"+nozzleTarget+"; bed="+bed+"/"+bedTarget+"; XYZ="+x+","+y+","+z+"; progress="+progress+"; move="+moveMode+"; idleByteCounter="+idleByteCounter+"; currentFileKnown="+currentFileKnown+"; currentFileEmpty="+currentFileEmpty;}
 }
