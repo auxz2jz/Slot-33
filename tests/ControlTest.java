@@ -58,6 +58,10 @@ public class ControlTest {
   assertTrue(!ControlPolicy.canResume(false,false,false,false,true,stale)&&!ControlPolicy.canResume(true,false,false,true,true,stale),"no resume on background or pending motion");
   assertTrue(!ControlPolicy.canOperate(true,false,false,true,true,stale)&&ControlPolicy.canRefresh(true,false,false,false)&&ControlPolicy.canRecover(true,false,false,true,false),"pending motion blocks mutations, allows read-only reconnect and recovery");
   assertTrue(!ControlPolicy.canOperate(true,true,false,false,true,stale)&&!ControlPolicy.canOperate(true,false,true,false,true,stale),"no overlapping transactions/dialog");
+  assertTrue(!ControlPolicy.canHome(true,false,false,false,true,stale,false)&&ControlPolicy.canOperate(true,false,false,false,true,stale),"unverified stock home gates only remote motion");
+  assertTrue(ControlPolicy.canHome(true,false,false,false,true,stale,true)&&!ControlPolicy.canHome(true,false,false,true,true,stale,true),"stock home plus current safe idle required");
+  assertTrue(ControlPolicy.canPromptRecovery(true,false,false,true,false,false)&&!ControlPolicy.canPromptRecovery(true,false,false,true,false,true)&&!ControlPolicy.canPromptRecovery(false,false,false,true,false,false)&&!ControlPolicy.canPromptRecovery(true,true,false,true,false,false),"auto prompt once only when foreground and idle");
+  assertTrue(ControlPolicy.canResume(true,false,false,false,true,stale)&&!ControlPolicy.canResume(true,false,false,true,true,stale),"resume only after verified recovery");
   // The hardware logs reported LED=1 after every OFF and ON. Exercise alternating sessions.
   for(Protocol.Operation op:new Protocol.Operation[]{Protocol.Operation.LIGHT_ON,Protocol.Operation.LIGHT_OFF,Protocol.Operation.LIGHT_ON,Protocol.Operation.LIGHT_OFF}){
    s=new Scenario();s.wrongLight=true;r=s.run(op,()->true);
@@ -68,6 +72,6 @@ public class ControlTest {
   assertTrue(TemperatureDisplay.pair("16","0",TemperatureDisplay.Unit.FAHRENHEIT).equals("60.8°F / OFF"),"Fahrenheit/off");
   assertTrue(TemperatureDisplay.pair("2","50",TemperatureDisplay.Unit.BOTH).equals("2°C / 50°C\n35.6°F / 122°F"),"dual");
   assertTrue(TemperatureDisplay.actual("—",true).equals("—"),"unknown");
-  System.out.println("PASS: typed light/homing, delayed unchanged/changed motion samples, safety refusals, stale LED=1 repeat-control regression, polling and recovery policy, no heater/jog, temperature units");
+  System.out.println("PASS: typed light/homing, delayed unchanged/changed motion samples, safety refusals, stale LED=1 repeat-control regression, polling, stock-home gate and recovery prompt policy, no heater/jog, temperature units");
  }
 }
