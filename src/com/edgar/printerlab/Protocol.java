@@ -65,6 +65,16 @@ public final class Protocol {
  // Narrow trial prerequisites, not a travel envelope. At a user-verified
  // central location matching the previous X=-10 result, X0 requests an
  // approximately 10 mm right return if absolute, no displacement if relative.
+ // The operator's confirmed v0.3.8 diagnostic export anchors this
+ // project-specific return test even after Android loses its local app data.
+ // This is position evidence only, not proof of current identity or clearance.
+ static final String PRIOR_LEFT_OK="X trial: Clearly moved left about 1 cm; fully stopped";
+ static double[] returnBaseline(boolean previousUsed,String previousOutcome,double[] saved){
+  if(!previousUsed&&"Not recorded".equals(previousOutcome)&&saved==null)return new double[]{-10,-74.9949,152.801};
+  if(!previousUsed||!PRIOR_LEFT_OK.equals(previousOutcome)||saved==null||saved.length!=3)return null;
+  for(double n:saved)if(!Double.isFinite(n)||Math.abs(n)>=500)return null;
+  return saved[0]>=-10.15&&saved[0]<=-9.85?saved.clone():null;
+ }
  static boolean xTrialPosition(Telemetry t,boolean allowLocal){
   if(t==null||t.acknowledged!=QUERIES.length||!supported(t)||!(ready(t)||(allowLocal&&ControlPolicy.localPaused(t)))||!t.idleByteCounter||!t.currentFileKnown||!t.currentFileEmpty)return false;
   double[] p=AxisMapping.position(t);

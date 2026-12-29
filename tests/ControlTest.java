@@ -77,6 +77,11 @@ public class ControlTest {
   // X trial has an independent paired same-session preflight and exact fixed command.
   s=new Scenario();s.xyz="X:-10 Y:-74.9949 Z:152.801";r=s.run(Protocol.Operation.X_TRIAL,()->true);
   assertTrue(r.sent&&r.acknowledged&&r.released&&r.motionSamples==6&&Collections.frequency(s.commands,"~G1 X0 F60")==1,"one fixed X-right return trial");
+  double[] exported=Protocol.returnBaseline(false,"Not recorded",null);
+  assertTrue(exported!=null&&Protocol.xTrialMatchCoordinates(new Telemetry(r.before),exported),"fresh install verified diagnostic baseline matches previous stopped position");
+  assertTrue(!Protocol.xTrialMatchCoordinates(new Telemetry(r.after),exported),"export baseline refuses already returned position");
+  assertTrue(Protocol.returnBaseline(true,Protocol.PRIOR_LEFT_OK,exported)!=null,"local confirmed result retained");
+  assertTrue(Protocol.returnBaseline(true,"No visible movement",exported)==null&&Protocol.returnBaseline(true,Protocol.PRIOR_LEFT_OK,null)==null&&Protocol.returnBaseline(false,"Not recorded",new double[0])==null,"conflicting or corrupt local history cannot fall back");
   assertTrue("0".equals(new Telemetry(r.after).x)&&"-74.9949".equals(new Telemetry(r.after).y)&&"152.801".equals(new Telemetry(r.after).z),"return readback unchanged Y/Z, not physical proof");
   assertTrue(Collections.frequency(s.commands,"~M115")==3&&s.commands.get(11).equals("~G1 X0 F60"),"two preflight suites then one X trial; a postflight suite");
   s=new Scenario();s.xyz="X:80 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"home X near 80 outside central test range blocked");
