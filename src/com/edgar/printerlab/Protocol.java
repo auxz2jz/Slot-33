@@ -43,7 +43,7 @@ public final class Protocol {
   LIGHT_OFF("~M146 r0 g0 b0 F0","Light off",false),
   HOME_ALL("~G28","Home all axes",true),
   HOME_XY("~G28 X Y","Home X and Y",true),
-  X_TRIAL("~G1 X-10 F60","One-shot X-left visibility trial",true);
+  X_TRIAL("~G1 X0 F60","One-shot X-right return trial",true);
   final String command;public final String title;public final boolean motion;
   Operation(String c,String t,boolean m){command=c;title=t;motion=m;}
  }
@@ -63,16 +63,18 @@ public final class Protocol {
  static boolean zero(String v){try{return Double.parseDouble(v)==0;}catch(Exception e){return false;}}
  static boolean supported(Telemetry t){return "FlashForge Adventurer III Pro".equalsIgnoreCase(t.machine)&&"v2.0.9".equalsIgnoreCase(t.firmware)&&"150 × 150 × 150 mm".equals(t.volume);}
  // Narrow trial prerequisites, not a travel envelope. At a user-verified
- // central location with X -1..4 mm, fixed X -10 is a roughly 1 cm left request
- // under both the observed absolute and conventional relative interpretations.
+ // central location matching the previous X=-10 result, X0 requests an
+ // approximately 10 mm right return if absolute, no displacement if relative.
  static boolean xTrialPosition(Telemetry t,boolean allowLocal){
   if(t==null||t.acknowledged!=QUERIES.length||!supported(t)||!(ready(t)||(allowLocal&&ControlPolicy.localPaused(t)))||!t.idleByteCounter||!t.currentFileKnown||!t.currentFileEmpty)return false;
   double[] p=AxisMapping.position(t);
-  return p!=null&&p[0]>=-1.0&&p[0]<=4.0;
+  return p!=null&&p[0]>=-10.15&&p[0]<=-9.85;
  }
- static boolean xTrialMatch(Telemetry t,Telemetry ref){
-  double[] a=AxisMapping.position(t),b=AxisMapping.position(ref);
-  if(a==null||b==null)return false;
+ static boolean xTrialMatch(Telemetry t,Telemetry ref){return xTrialMatchCoordinates(t,AxisMapping.position(ref));}
+ static boolean xTrialMatchCoordinates(Telemetry t,double[] b){
+  double[] a=AxisMapping.position(t);
+  if(a==null||b==null||b.length!=3)return false;
+  for(double n:b)if(!Double.isFinite(n)||Math.abs(n)>=500)return false;
   for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.15)return false;
   return true;
  }
@@ -95,14 +97,14 @@ public final class Protocol {
     readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);result.beforeLed=t.led;
     if(t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)){result.message="Preflight blocked: exact supported model/firmware, READY state and zero heater targets required";cb.event("ERROR","control preflight",result.message);return result;}
     if(op==Operation.X_TRIAL){
-     if(trialReference==null||!trialReference.complete||!xTrialPosition(trialReference,true)||!xTrialOrigin(t)||!xTrialMatch(t,trialReference)){result.message="X trial blocked: READY, empty job, central X range and unchanged prepared reference required";cb.event("ERROR","X trial preflight",result.message+"; "+t.summary());return result;}
+     if(trialReference==null||!trialReference.complete||!xTrialPosition(trialReference,true)||!xTrialOrigin(t)||!xTrialMatch(t,trialReference)){result.message="X trial blocked: READY, empty job, prior X=-10 range and unchanged prepared reference required";cb.event("ERROR","X trial preflight",result.message+"; "+t.summary());return result;}
      try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();result.message="X trial preflight interrupted";return result;}
      if(!permitted.getAsBoolean()){result.message="X trial authorization expired";return result;}
      readSuite(s,result.before,cb);Telemetry second=new Telemetry(result.before);
      if(!xTrialOrigin(second)||!xTrialMatch(second,trialReference)){result.message="X trial blocked: second sample disagreed with prepared reference or unsafe status";cb.event("ERROR","X trial preflight",result.message+"; "+second.summary());return result;}
      double[] a=AxisMapping.position(t),b=AxisMapping.position(second);
      for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.03){result.message="X trial blocked: stationary readings unstable";cb.event("ERROR","X trial preflight",result.message);return result;}
-     cb.event("STATE","X trial preflight","paired stationary samples match prepared central reference; zero targets; empty job; fixed X -10 target only; physical travel not guaranteed");t=second;
+     cb.event("STATE","X trial preflight","paired stationary samples match prepared central reference; zero targets; empty job; fixed X0 return target only; physical travel not guaranteed");t=second;
     }
     if(!permitted.getAsBoolean()){result.message="Authorization expired before operation";cb.event("ERROR","control preflight",result.message);return result;}
     cb.event("STATE","control preflight","model, firmware, READY and zero heater targets confirmed immediately before operation");
