@@ -43,9 +43,11 @@ public final class Protocol {
   LIGHT_OFF("~M146 r0 g0 b0 F0","Light off",false),
   HOME_ALL("~G28","Home all axes",true),
   HOME_XY("~G28 X Y","Home X and Y",true),
-  X_TRIAL("~G1 X20 F60","One-shot X-right movement trial",true);
+  X_TRIAL("~G1 X20 F60","One-shot X-right movement trial",true),
+  Y_TRIAL("~G1 Y10 F60","One-shot Y-front movement trial",true);
   final String command;public final String title;public final boolean motion;
   Operation(String c,String t,boolean m){command=c;title=t;motion=m;}
+  boolean guidedTrial(){return this==X_TRIAL||this==Y_TRIAL;}
  }
  public static final class ControlResult {
   public final Map<String,String> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
@@ -80,6 +82,20 @@ public final class Protocol {
   double[] p=AxisMapping.position(t);
   return p!=null&&p[0]>=8.0&&p[0]<=12.0;
  }
+ // A central numerical window is only a trial filter, not a machine limit.
+ // Y10 is a 6–14 mm positive request if absolute, 10 mm if relative.
+ static boolean yEndstopClear(Telemetry t){
+  if(t==null||t.endstops==null)return false;
+  java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)\\bY-max\\s*:\\s*(\\d+)\\b").matcher(t.endstops);
+  return m.find()&&"0".equals(m.group(1))&&!m.find();
+ }
+ static boolean yTrialPosition(Telemetry t,boolean allowLocal){
+  if(t==null||t.acknowledged!=QUERIES.length||!supported(t)||!(ready(t)||(allowLocal&&ControlPolicy.localPaused(t)))||!t.idleByteCounter||!t.currentFileKnown||!t.currentFileEmpty||!yEndstopClear(t))return false;
+  double[] p=AxisMapping.position(t);
+  return p!=null&&p[1]>=-4.0&&p[1]<=4.0;
+ }
+ static boolean yTrialOrigin(Telemetry t){return yTrialPosition(t,false);}
+ static boolean trialPosition(Operation op,Telemetry t,boolean allowLocal){return op==Operation.Y_TRIAL?yTrialPosition(t,allowLocal):op==Operation.X_TRIAL&&xTrialPosition(t,allowLocal);}
  static boolean xTrialMatch(Telemetry t,Telemetry ref){return xTrialMatchCoordinates(t,AxisMapping.position(ref));}
  static boolean xTrialMatchCoordinates(Telemetry t,double[] b){
   double[] a=AxisMapping.position(t);
@@ -106,33 +122,34 @@ public final class Protocol {
     if(!acquired){result.message="Control session denied; operation not sent";return result;}
     readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);result.beforeLed=t.led;
     if(t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)){result.message="Preflight blocked: exact supported model/firmware, READY state and zero heater targets required";cb.event("ERROR","control preflight",result.message);return result;}
-    if(op==Operation.X_TRIAL){
-     if(trialReference==null||!trialReference.complete||!xTrialPosition(trialReference,true)||!xTrialOrigin(t)||!xTrialMatch(t,trialReference)){result.message="X trial blocked: READY, empty job, fresh X=8..12 range and unchanged prepared reference required";cb.event("ERROR","X trial preflight",result.message+"; "+t.summary());return result;}
-     try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();result.message="X trial preflight interrupted";return result;}
-     if(!permitted.getAsBoolean()){result.message="X trial authorization expired";return result;}
+    if(op.guidedTrial()){
+     String trialAxis=op==Operation.Y_TRIAL?"Y":"X";
+     if(trialReference==null||!trialReference.complete||!trialPosition(op,trialReference,true)||!trialPosition(op,t,false)||!xTrialMatch(t,trialReference)){result.message=trialAxis+" trial blocked: READY, empty job, eligible central position and unchanged prepared reference required";cb.event("ERROR",trialAxis+" trial preflight",result.message+"; "+t.summary());return result;}
+     try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();result.message=trialAxis+" trial preflight interrupted";return result;}
+     if(!permitted.getAsBoolean()){result.message=trialAxis+" trial authorization expired";return result;}
      readSuite(s,result.before,cb);Telemetry second=new Telemetry(result.before);
-     if(!xTrialOrigin(second)||!xTrialMatch(second,trialReference)){result.message="X trial blocked: second sample disagreed with prepared reference or unsafe status";cb.event("ERROR","X trial preflight",result.message+"; "+second.summary());return result;}
+     if(!trialPosition(op,second,false)||!xTrialMatch(second,trialReference)){result.message=trialAxis+" trial blocked: second sample disagreed with prepared reference or unsafe status";cb.event("ERROR",trialAxis+" trial preflight",result.message+"; "+second.summary());return result;}
      double[] a=AxisMapping.position(t),b=AxisMapping.position(second);
-     for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.03){result.message="X trial blocked: stationary readings unstable";cb.event("ERROR","X trial preflight",result.message);return result;}
-     cb.event("STATE","X trial preflight","paired stationary samples match prepared central reference; zero targets; empty job; fixed X20 target only; physical travel not guaranteed");t=second;
+     for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.03){result.message=trialAxis+" trial blocked: stationary readings unstable";cb.event("ERROR",trialAxis+" trial preflight",result.message);return result;}
+     cb.event("STATE",trialAxis+" trial preflight","paired stationary samples match prepared central reference; zero targets; empty job; fixed "+op.command+" target only; physical travel not guaranteed");t=second;
     }
     if(!permitted.getAsBoolean()){result.message="Authorization expired before operation";cb.event("ERROR","control preflight",result.message);return result;}
     cb.event("STATE","control preflight","model, firmware, READY and zero heater targets confirmed immediately before operation");
     cb.event("REQUEST",op.command,"explicit single operation; never retried");result.sent=true;
-    long sentAt=System.nanoTime();String reply=wire(s,op.command,op.motion&&op!=Operation.X_TRIAL?45000:4000,op.motion&&op!=Operation.X_TRIAL?45000:2500);result.actionAckMs=(System.nanoTime()-sentAt)/1_000_000L;
-    result.acknowledged=accepted(reply)&&reply.toUpperCase(Locale.ROOT).contains("CMD "+(op==Operation.X_TRIAL?"G1":op.motion?"G28":"M146")+" RECEIVED");
+    long sentAt=System.nanoTime();String reply=wire(s,op.command,op.motion&&!op.guidedTrial()?45000:4000,op.motion&&!op.guidedTrial()?45000:2500);result.actionAckMs=(System.nanoTime()-sentAt)/1_000_000L;
+    result.acknowledged=accepted(reply)&&reply.toUpperCase(Locale.ROOT).contains("CMD "+(op.guidedTrial()?"G1":op.motion?"G28":"M146")+" RECEIVED");
     cb.event(result.acknowledged?"RESULT":"ERROR",op.command,reply);
     if(!result.acknowledged){result.message="Operation delivery uncertain; do not repeat automatically";return result;}
     // Collect a bounded series of read-only status samples, not additional movement commands.
     if(op.motion){long sampleStart=System.nanoTime();String original=motionSignature(t);
-     for(int delay:op==Operation.X_TRIAL?new int[]{0,1000,2000,3000,4000,5000}:new int[]{0,600,1400,2400}){
+     for(int delay:op.guidedTrial()?new int[]{0,1000,2000,3000,4000,5000}:new int[]{0,600,1400,2400}){
       if(!permitted.getAsBoolean())break;
       try{if(delay>0)Thread.sleep(delay);}catch(InterruptedException e){Thread.currentThread().interrupt();break;}
       if(!permitted.getAsBoolean())break;
       Map<String,String> sample=new LinkedHashMap<>();
       for(String q:new String[]{"~M119","~M114"}){cb.event("REQUEST",q,"motion observation sample "+(result.motionSamples+1));String v=exchange(s,q);sample.put(q,v);cb.event(accepted(v)?"RESULT":"ERROR",q,v);if(!accepted(v))throw new IOException("Motion sample incomplete");}
       Telemetry d=new Telemetry(sample);result.motionSamples++;if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
-      cb.event("RESULT",op==Operation.X_TRIAL?"X trial sample":"home sample","elapsedMs="+((System.nanoTime()-sampleStart)/1_000_000L)+"; "+motionSignature(d)+"; changed="+result.reportedMotionChange);
+      cb.event("RESULT",op.guidedTrial()?(op==Operation.Y_TRIAL?"Y trial sample":"X trial sample"):"home sample","elapsedMs="+((System.nanoTime()-sampleStart)/1_000_000L)+"; "+motionSignature(d)+"; changed="+result.reportedMotionChange);
      }
     }
     if(!permitted.getAsBoolean()){result.message="Acknowledged; left foreground before postflight; recovery required";return result;}
@@ -140,7 +157,7 @@ public final class Protocol {
     Telemetry post=new Telemetry(result.after);result.afterLed=post.led;
     result.readbackMatches=!op.motion&&(op==Operation.LIGHT_ON?"1":"0").equals(post.led);
     if(op.motion&&!motionSignature(t).equals(motionSignature(post)))result.reportedMotionChange=true;
-    result.message=op==Operation.X_TRIAL?"X trial acknowledged; reported positions do not prove actual movement. Confirm physical result only after fully stopped.":op.motion?(result.reportedMotionChange?"Homing acknowledged; reported changes observed, physical completion unverified":"Homing acknowledged; no reported motion change, inspect printer"):(result.readbackMatches?"Light command acknowledged; firmware flag matches":"Light command acknowledged; firmware flag disagrees, verify visually");
+    result.message=op.guidedTrial()?(op==Operation.Y_TRIAL?"Y":"X")+" trial acknowledged; reported positions do not prove actual movement. Confirm physical result only after fully stopped.":op.motion?(result.reportedMotionChange?"Homing acknowledged; reported changes observed, physical completion unverified":"Homing acknowledged; no reported motion change, inspect printer"):(result.readbackMatches?"Light command acknowledged; firmware flag matches":"Light command acknowledged; firmware flag disagrees, verify visually");
    }catch(IOException e){result.message=(result.sent?"Operation may have executed; inspect printer before any further action: ":"Preflight failed: ")+e.getClass().getSimpleName();cb.event("ERROR","control",result.message);}
    finally{if(acquired){try{cb.event("REQUEST","~M602","release control session");String rel=exchange(s,"~M602");result.released=controlReleased(rel);result.before.put("~M602",rel);result.after.put("~M602",rel);cb.event(result.released?"RESULT":"ERROR","~M602",rel);}catch(IOException e){cb.event("ERROR","~M602","Release unconfirmed: "+e.getClass().getSimpleName());}}}
   }return result;
