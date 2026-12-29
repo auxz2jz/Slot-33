@@ -22,6 +22,8 @@ public class ControlTest {
    if(line.equals("~M119"))return "Endstop: "+endstopText+"\r\nMachineStatus: "+state+"\r\nMoveMode: "+mode+"\r\nLED: "+led+"\r\nCurrentFile: "+file;
    if(line.equals("~M27"))return "SD printing byte "+bytes;
    if(line.startsWith("~M146")){if(failAction)return "error";if(!wrongLight)led=line.contains("r255")?1:0;return "CMD M146 Received.";}
+   if(line.equals("~G1 Y0 F60")){xyz=xyz.replaceFirst("Y:[^ ]+","Y:0");return failAction?"error":"CMD G1 Received.";}
+   if(line.equals("~G1 X10 F60")){xyz=xyz.replaceFirst("X:[^ ]+","X:10");return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 X20 F60")){trialSent=true;return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 Y10 F60")){yTrialSent=true;return failAction?"error":"CMD G1 Received.";}
    if(line.startsWith("~G28")){homeSent=true;return failAction?"error":"CMD G28 Received.";}

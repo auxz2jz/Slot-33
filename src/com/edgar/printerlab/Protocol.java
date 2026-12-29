@@ -44,15 +44,19 @@ public final class Protocol {
   HOME_ALL("~G28","Home all axes",true),
   HOME_XY("~G28 X Y","Home X and Y",true),
   X_TRIAL("~G1 X20 F60","One-shot X-right movement trial",true),
-  Y_TRIAL("~G1 Y10 F60","One-shot Y-front movement trial",true);
+  Y_TRIAL("~G1 Y10 F60","One-shot Y-front movement trial",true),
+  XY_Y_BACK("~G1 Y0 F60","Y backward — plate toward rear",true),
+  XY_X_LEFT("~G1 X10 F60","X left — printhead left",true),
+  XY_X_RIGHT("~G1 X20 F60","X right — printhead right",true),
+  XY_Y_FRONT("~G1 Y10 F60","Y forward — plate toward front",true);
   final String command;public final String title;public final boolean motion;
   Operation(String c,String t,boolean m){command=c;title=t;motion=m;}
-  boolean guidedTrial(){return this==X_TRIAL||this==Y_TRIAL;}
+  boolean guidedTrial(){return this==X_TRIAL||this==Y_TRIAL||XYTrialSequence.isStep(this);}
  }
  public static final class ControlResult {
   public final Map<String,String> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
   public boolean sent,acknowledged,released,readbackMatches,reportedMotionChange;
-  public int motionSamples;
+  public int motionSamples; public boolean samplesConsistent=true;
   public long actionAckMs=-1;
   public String beforeLed="—",afterLed="—";
   // A stale firmware LED flag is NOT a communication failure.
@@ -60,7 +64,7 @@ public final class Protocol {
   public boolean readyForNextControl(){Telemetry t=new Telemetry(after);return connectionHealthy()&&supported(t)&&ready(t);}
 
   public String message="Not sent";
-  public String summary(){return "sent="+sent+"; acknowledged="+acknowledged+"; released="+released+"; readbackMatches="+readbackMatches+"; connectionHealthy="+connectionHealthy()+"; LED before="+beforeLed+" after="+afterLed+"; ackMs="+actionAckMs+"; motionSamples="+motionSamples+"; reportedMotionChange="+reportedMotionChange+"; "+message;}
+  public String summary(){return "sent="+sent+"; acknowledged="+acknowledged+"; released="+released+"; readbackMatches="+readbackMatches+"; connectionHealthy="+connectionHealthy()+"; LED before="+beforeLed+" after="+afterLed+"; ackMs="+actionAckMs+"; motionSamples="+motionSamples+"; samplesConsistent="+samplesConsistent+"; reportedMotionChange="+reportedMotionChange+"; "+message;}
  }
  static boolean zero(String v){try{return Double.parseDouble(v)==0;}catch(Exception e){return false;}}
  static boolean supported(Telemetry t){return "FlashForge Adventurer III Pro".equalsIgnoreCase(t.machine)&&"v2.0.9".equalsIgnoreCase(t.firmware)&&"150 × 150 × 150 mm".equals(t.volume);}
@@ -84,18 +88,19 @@ public final class Protocol {
  }
  // A central numerical window is only a trial filter, not a machine limit.
  // Y10 is a 6–14 mm positive request if absolute, 10 mm if relative.
- static boolean yEndstopClear(Telemetry t){
+ static boolean axisEndstopClear(Telemetry t,String axis){
   if(t==null||t.endstops==null)return false;
-  java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)\\bY-max\\s*:\\s*(\\d+)\\b").matcher(t.endstops);
+  java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)\\b"+axis+"-max\\s*:\\s*(\\d+)\\b").matcher(t.endstops);
   return m.find()&&"0".equals(m.group(1))&&!m.find();
  }
+ static boolean yEndstopClear(Telemetry t){return axisEndstopClear(t,"Y");}
  static boolean yTrialPosition(Telemetry t,boolean allowLocal){
   if(t==null||t.acknowledged!=QUERIES.length||!supported(t)||!(ready(t)||(allowLocal&&ControlPolicy.localPaused(t)))||!t.idleByteCounter||!t.currentFileKnown||!t.currentFileEmpty||!yEndstopClear(t))return false;
   double[] p=AxisMapping.position(t);
   return p!=null&&p[1]>=-4.0&&p[1]<=4.0;
  }
  static boolean yTrialOrigin(Telemetry t){return yTrialPosition(t,false);}
- static boolean trialPosition(Operation op,Telemetry t,boolean allowLocal){return op==Operation.Y_TRIAL?yTrialPosition(t,allowLocal):op==Operation.X_TRIAL&&xTrialPosition(t,allowLocal);}
+ static boolean trialPosition(Operation op,Telemetry t,boolean allowLocal){return XYTrialSequence.isStep(op)?XYTrialSequence.eligible(op,t,allowLocal):op==Operation.Y_TRIAL?yTrialPosition(t,allowLocal):op==Operation.X_TRIAL&&xTrialPosition(t,allowLocal);}
  static boolean xTrialMatch(Telemetry t,Telemetry ref){return xTrialMatchCoordinates(t,AxisMapping.position(ref));}
  static boolean xTrialMatchCoordinates(Telemetry t,double[] b){
   double[] a=AxisMapping.position(t);
@@ -123,7 +128,7 @@ public final class Protocol {
     readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);result.beforeLed=t.led;
     if(t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)){result.message="Preflight blocked: exact supported model/firmware, READY state and zero heater targets required";cb.event("ERROR","control preflight",result.message);return result;}
     if(op.guidedTrial()){
-     String trialAxis=op==Operation.Y_TRIAL?"Y":"X";
+     String trialAxis=XYTrialSequence.isStep(op)?XYTrialSequence.axis(op):op==Operation.Y_TRIAL?"Y":"X";
      if(trialReference==null||!trialReference.complete||!trialPosition(op,trialReference,true)||!trialPosition(op,t,false)||!xTrialMatch(t,trialReference)){result.message=trialAxis+" trial blocked: READY, empty job, eligible central position and unchanged prepared reference required";cb.event("ERROR",trialAxis+" trial preflight",result.message+"; "+t.summary());return result;}
      try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();result.message=trialAxis+" trial preflight interrupted";return result;}
      if(!permitted.getAsBoolean()){result.message=trialAxis+" trial authorization expired";return result;}
@@ -148,8 +153,8 @@ public final class Protocol {
       if(!permitted.getAsBoolean())break;
       Map<String,String> sample=new LinkedHashMap<>();
       for(String q:new String[]{"~M119","~M114"}){cb.event("REQUEST",q,"motion observation sample "+(result.motionSamples+1));String v=exchange(s,q);sample.put(q,v);cb.event(accepted(v)?"RESULT":"ERROR",q,v);if(!accepted(v))throw new IOException("Motion sample incomplete");}
-      Telemetry d=new Telemetry(sample);result.motionSamples++;if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
-      cb.event("RESULT",op.guidedTrial()?(op==Operation.Y_TRIAL?"Y trial sample":"X trial sample"):"home sample","elapsedMs="+((System.nanoTime()-sampleStart)/1_000_000L)+"; "+motionSignature(d)+"; changed="+result.reportedMotionChange);
+      Telemetry d=new Telemetry(sample);result.motionSamples++;if(XYTrialSequence.isStep(op)&&!XYTrialSequence.sampleWithinRequest(op,t,d)){result.samplesConsistent=false;cb.event("ERROR","XY sample mismatch",op.name()+"; "+motionSignature(d));}if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
+      cb.event("RESULT",op.guidedTrial()?(XYTrialSequence.isStep(op)?op.name()+" sample":op==Operation.Y_TRIAL?"Y trial sample":"X trial sample"):"home sample","elapsedMs="+((System.nanoTime()-sampleStart)/1_000_000L)+"; "+motionSignature(d)+"; changed="+result.reportedMotionChange);
      }
     }
     if(!permitted.getAsBoolean()){result.message="Acknowledged; left foreground before postflight; recovery required";return result;}
@@ -157,7 +162,7 @@ public final class Protocol {
     Telemetry post=new Telemetry(result.after);result.afterLed=post.led;
     result.readbackMatches=!op.motion&&(op==Operation.LIGHT_ON?"1":"0").equals(post.led);
     if(op.motion&&!motionSignature(t).equals(motionSignature(post)))result.reportedMotionChange=true;
-    result.message=op.guidedTrial()?(op==Operation.Y_TRIAL?"Y":"X")+" trial acknowledged; reported positions do not prove actual movement. Confirm physical result only after fully stopped.":op.motion?(result.reportedMotionChange?"Homing acknowledged; reported changes observed, physical completion unverified":"Homing acknowledged; no reported motion change, inspect printer"):(result.readbackMatches?"Light command acknowledged; firmware flag matches":"Light command acknowledged; firmware flag disagrees, verify visually");
+    result.message=op.guidedTrial()?(XYTrialSequence.isStep(op)?XYTrialSequence.axis(op):op==Operation.Y_TRIAL?"Y":"X")+" trial acknowledged; reported positions do not prove actual movement. Confirm physical result only after fully stopped.":op.motion?(result.reportedMotionChange?"Homing acknowledged; reported changes observed, physical completion unverified":"Homing acknowledged; no reported motion change, inspect printer"):(result.readbackMatches?"Light command acknowledged; firmware flag matches":"Light command acknowledged; firmware flag disagrees, verify visually");
    }catch(IOException e){result.message=(result.sent?"Operation may have executed; inspect printer before any further action: ":"Preflight failed: ")+e.getClass().getSimpleName();cb.event("ERROR","control",result.message);}
    finally{if(acquired){try{cb.event("REQUEST","~M602","release control session");String rel=exchange(s,"~M602");result.released=controlReleased(rel);result.before.put("~M602",rel);result.after.put("~M602",rel);cb.event(result.released?"RESULT":"ERROR","~M602",rel);}catch(IOException e){cb.event("ERROR","~M602","Release unconfirmed: "+e.getClass().getSimpleName());}}}
   }return result;
