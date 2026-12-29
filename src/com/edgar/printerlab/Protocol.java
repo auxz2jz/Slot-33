@@ -43,7 +43,7 @@ public final class Protocol {
   LIGHT_OFF("~M146 r0 g0 b0 F0","Light off",false),
   HOME_ALL("~G28","Home all axes",true),
   HOME_XY("~G28 X Y","Home X and Y",true),
-  X_TRIAL("~G1 X-0.5 F30","One-shot X-left trial",true);
+  X_TRIAL("~G1 X-10 F60","One-shot X-left visibility trial",true);
   final String command;public final String title;public final boolean motion;
   Operation(String c,String t,boolean m){command=c;title=t;motion=m;}
  }
@@ -63,12 +63,12 @@ public final class Protocol {
  static boolean zero(String v){try{return Double.parseDouble(v)==0;}catch(Exception e){return false;}}
  static boolean supported(Telemetry t){return "FlashForge Adventurer III Pro".equalsIgnoreCase(t.machine)&&"v2.0.9".equalsIgnoreCase(t.firmware)&&"150 × 150 × 150 mm".equals(t.volume);}
  // Narrow trial prerequisites, not a travel envelope. At a user-verified
- // central location with X 0..4 mm, fixed X -0.5 is a small left request
+ // central location with X -1..4 mm, fixed X -10 is a roughly 1 cm left request
  // under both the observed absolute and conventional relative interpretations.
  static boolean xTrialPosition(Telemetry t,boolean allowLocal){
   if(t==null||t.acknowledged!=QUERIES.length||!supported(t)||!(ready(t)||(allowLocal&&ControlPolicy.localPaused(t)))||!t.idleByteCounter||!t.currentFileKnown||!t.currentFileEmpty)return false;
   double[] p=AxisMapping.position(t);
-  return p!=null&&p[0]>=-0.05&&p[0]<=4.0;
+  return p!=null&&p[0]>=-1.0&&p[0]<=4.0;
  }
  static boolean xTrialMatch(Telemetry t,Telemetry ref){
   double[] a=AxisMapping.position(t),b=AxisMapping.position(ref);
@@ -102,7 +102,7 @@ public final class Protocol {
      if(!xTrialOrigin(second)||!xTrialMatch(second,trialReference)){result.message="X trial blocked: second sample disagreed with prepared reference or unsafe status";cb.event("ERROR","X trial preflight",result.message+"; "+second.summary());return result;}
      double[] a=AxisMapping.position(t),b=AxisMapping.position(second);
      for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.03){result.message="X trial blocked: stationary readings unstable";cb.event("ERROR","X trial preflight",result.message);return result;}
-     cb.event("STATE","X trial preflight","paired stationary samples match prepared central reference; zero targets; empty job; fixed X -0.5 target only; physical travel not guaranteed");t=second;
+     cb.event("STATE","X trial preflight","paired stationary samples match prepared central reference; zero targets; empty job; fixed X -10 target only; physical travel not guaranteed");t=second;
     }
     if(!permitted.getAsBoolean()){result.message="Authorization expired before operation";cb.event("ERROR","control preflight",result.message);return result;}
     cb.event("STATE","control preflight","model, firmware, READY and zero heater targets confirmed immediately before operation");
@@ -113,7 +113,7 @@ public final class Protocol {
     if(!result.acknowledged){result.message="Operation delivery uncertain; do not repeat automatically";return result;}
     // Collect a bounded series of read-only status samples, not additional movement commands.
     if(op.motion){long sampleStart=System.nanoTime();String original=motionSignature(t);
-     for(int delay:new int[]{0,600,1400,2400}){
+     for(int delay:op==Operation.X_TRIAL?new int[]{0,1000,2000,3000,4000,5000}:new int[]{0,600,1400,2400}){
       if(!permitted.getAsBoolean())break;
       try{if(delay>0)Thread.sleep(delay);}catch(InterruptedException e){Thread.currentThread().interrupt();break;}
       if(!permitted.getAsBoolean())break;
