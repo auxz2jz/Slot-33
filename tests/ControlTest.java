@@ -11,17 +11,18 @@ public class ControlTest {
  static class Scenario {
   String machine="FlashForge Adventurer III Pro", firmware="v2.0.9", state="READY", mode="READY", target="0";
   boolean deny=false, failRead=false, failAction=false, failRelease=false, wrongLight=false;boolean changeAfterHome=false,homeSent=false;
-  int led=1;
+  int led=1; String xyz="X:0 Y:0 Z:0",file="",bytes="0/100",secondXYZ=null; int positionReads=0; boolean trialSent=false;
   final List<String> commands=Collections.synchronizedList(new ArrayList<>());
   String response(String line){
    if(line.equals("~M601 S1"))return deny?"Control Denied.":"Control Success V2.1.";
    if(line.equals("~M602"))return failRelease?"error":"Control Release.";
    if(line.equals("~M115"))return "Machine Type: "+machine+"\r\nFirmware: "+firmware+"\r\nX: 150 Y: 150 Z: 150";
    if(line.equals("~M105"))return failRead?"error":"T0:16/"+target+" B:2/0";
-   if(line.equals("~M114"))return homeSent&&changeAfterHome?"X:0 Y:0 Z:150 A:0 B:0":"X:0 Y:0 Z:0 A:0 B:0";
-   if(line.equals("~M119"))return "Endstop: X-max:0 Y-max:0 Z-max:0\r\nMachineStatus: "+state+"\r\nMoveMode: "+mode+"\r\nLED: "+led;
-   if(line.equals("~M27"))return "SD printing byte 0/100";
+   if(line.equals("~M114")){positionReads++;return (trialSent?"X:-0.5 Y:0 Z:0":homeSent&&changeAfterHome?"X:0 Y:0 Z:150":secondXYZ!=null&&positionReads>=2?secondXYZ:xyz)+" A:0 B:0";}
+   if(line.equals("~M119"))return "Endstop: X-max:0 Y-max:0 Z-max:0\r\nMachineStatus: "+state+"\r\nMoveMode: "+mode+"\r\nLED: "+led+"\r\nCurrentFile: "+file;
+   if(line.equals("~M27"))return "SD printing byte "+bytes;
    if(line.startsWith("~M146")){if(failAction)return "error";if(!wrongLight)led=line.contains("r255")?1:0;return "CMD M146 Received.";}
+   if(line.equals("~G1 X-0.5 F30")){trialSent=true;return failAction?"error":"CMD G1 Received.";}
    if(line.startsWith("~G28")){homeSent=true;return failAction?"error":"CMD G28 Received.";}
    throw new AssertionError("Unexpected wire command "+line);
   }
@@ -31,7 +32,7 @@ public class ControlTest {
     mock.start();try{return Protocol.control("127.0.0.1",server.getLocalPort(),op,permitted,(k,c,m)->{});}finally{mock.join(3000);assertTrue(!mock.isAlive(),"mock socket closed");}
    }
   }
-  boolean mutating(){for(String c:commands)if(c.startsWith("~M146")||c.startsWith("~G28"))return true;return false;}
+  boolean mutating(){for(String c:commands)if(c.startsWith("~M146")||c.startsWith("~G28")||c.startsWith("~G1"))return true;return false;}
  }
  public static void main(String[] args)throws Exception{
   Scenario s=new Scenario();Protocol.ControlResult r=s.run(Protocol.Operation.LIGHT_OFF,()->true);
@@ -67,11 +68,23 @@ public class ControlTest {
    s=new Scenario();s.wrongLight=true;r=s.run(op,()->true);
    assertTrue(r.connectionHealthy()&&r.readyForNextControl()&&r.beforeLed.equals("1")&&r.afterLed.equals("1")&&ControlPolicy.canOperate(true,false,false,false,true,new Telemetry(r.after)),"stale LED flag repeat control");
   }
+  // X trial has an independent paired same-session preflight and exact fixed command.
+  s=new Scenario();r=s.run(Protocol.Operation.X_TRIAL,()->true);
+  assertTrue(r.sent&&r.acknowledged&&r.released&&r.motionSamples==4&&Collections.frequency(s.commands,"~G1 X-0.5 F30")==1,"one fixed X trial");
+  assertTrue(Collections.frequency(s.commands,"~M115")==3&&s.commands.get(11).equals("~G1 X-0.5 F30"),"two preflight suites then one X trial; a postflight suite");
+  s=new Scenario();s.xyz="X:80 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"conflicting home origin blocked");
+  s=new Scenario();s.xyz="X:-1000 Y:0 Z:0";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"sentinel blocked");
+  s=new Scenario();s.file="job.gx";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"file evidence required even READY");
+  s=new Scenario();s.bytes="1/100";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"progress blocks X trial");
+  s=new Scenario();s.state="PAUSED";s.mode="PAUSED";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"local touchscreen cannot send X trial");
+  s=new Scenario();s.secondXYZ="X:0.04 Y:0 Z:0";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"unstable near-zero paired samples blocked");
+  s=new Scenario();s.target="200";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"heater target blocks X trial");
+  s=new Scenario();s.failAction=true;r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(r.sent&&!r.acknowledged&&r.released&&Collections.frequency(s.commands,"~G1 X-0.5 F30")==1,"uncertain X trial never retries");
   try{Protocol.exchange(new Socket(),"~M140 S50");throw new AssertionError("heater allowed");}catch(IllegalArgumentException expected){}
   try{Protocol.exchange(new Socket(),"~G1 X5");throw new AssertionError("jog allowed");}catch(IllegalArgumentException expected){}
   assertTrue(TemperatureDisplay.pair("16","0",TemperatureDisplay.Unit.FAHRENHEIT).equals("60.8°F / OFF"),"Fahrenheit/off");
   assertTrue(TemperatureDisplay.pair("2","50",TemperatureDisplay.Unit.BOTH).equals("2°C / 50°C\n35.6°F / 122°F"),"dual");
   assertTrue(TemperatureDisplay.actual("—",true).equals("—"),"unknown");
-  System.out.println("PASS: typed light/homing, delayed unchanged/changed motion samples, safety refusals, stale LED=1 repeat-control regression, polling, stock-home gate and recovery prompt policy, no heater/jog, temperature units");
+  System.out.println("PASS: typed light/homing, delayed unchanged/changed motion samples, safety refusals, stale LED=1 repeat-control regression, polling, stock-home gate and recovery prompt policy, no heater/general jog, paired preflight one-shot X test, temperature units");
  }
 }
