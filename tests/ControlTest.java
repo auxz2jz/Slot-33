@@ -18,11 +18,11 @@ public class ControlTest {
    if(line.equals("~M602"))return failRelease?"error":"Control Release.";
    if(line.equals("~M115"))return "Machine Type: "+machine+"\r\nFirmware: "+firmware+"\r\nX: 150 Y: 150 Z: 150";
    if(line.equals("~M105"))return failRead?"error":"T0:16/"+target+" B:2/0";
-   if(line.equals("~M114")){positionReads++;return (trialSent?xyz.replaceFirst("X:[^ ]+","X:0"):homeSent&&changeAfterHome?"X:0 Y:0 Z:150":secondXYZ!=null&&positionReads>=2?secondXYZ:xyz)+" A:0 B:0";}
+   if(line.equals("~M114")){positionReads++;return (trialSent?xyz.replaceFirst("X:[^ ]+","X:20"):homeSent&&changeAfterHome?"X:0 Y:0 Z:150":secondXYZ!=null&&positionReads>=2?secondXYZ:xyz)+" A:0 B:0";}
    if(line.equals("~M119"))return "Endstop: X-max:0 Y-max:0 Z-max:0\r\nMachineStatus: "+state+"\r\nMoveMode: "+mode+"\r\nLED: "+led+"\r\nCurrentFile: "+file;
    if(line.equals("~M27"))return "SD printing byte "+bytes;
    if(line.startsWith("~M146")){if(failAction)return "error";if(!wrongLight)led=line.contains("r255")?1:0;return "CMD M146 Received.";}
-   if(line.equals("~G1 X0 F60")){trialSent=true;return failAction?"error":"CMD G1 Received.";}
+   if(line.equals("~G1 X20 F60")){trialSent=true;return failAction?"error":"CMD G1 Received.";}
    if(line.startsWith("~G28")){homeSent=true;return failAction?"error":"CMD G28 Received.";}
    throw new AssertionError("Unexpected wire command "+line);
   }
@@ -75,28 +75,29 @@ public class ControlTest {
    assertTrue(r.connectionHealthy()&&r.readyForNextControl()&&r.beforeLed.equals("1")&&r.afterLed.equals("1")&&ControlPolicy.canOperate(true,false,false,false,true,new Telemetry(r.after)),"stale LED flag repeat control");
   }
   // X trial has an independent paired same-session preflight and exact fixed command.
-  s=new Scenario();s.xyz="X:-10 Y:-74.9949 Z:152.801";r=s.run(Protocol.Operation.X_TRIAL,()->true);
-  assertTrue(r.sent&&r.acknowledged&&r.released&&r.motionSamples==6&&Collections.frequency(s.commands,"~G1 X0 F60")==1,"one fixed X-right return trial");
+  s=new Scenario();s.xyz="X:9.99578 Y:-74.9949 Z:152.777";r=s.run(Protocol.Operation.X_TRIAL,()->true);
+  assertTrue(r.sent&&r.acknowledged&&r.released&&r.motionSamples==6&&Collections.frequency(s.commands,"~G1 X20 F60")==1,"one fixed X-right return trial");
   double[] exported=Protocol.returnBaseline(false,"Not recorded",null);
-  assertTrue(exported!=null&&Protocol.xTrialMatchCoordinates(new Telemetry(r.before),exported),"fresh install verified diagnostic baseline matches previous stopped position");
+  assertTrue(exported!=null&&!Protocol.xTrialMatchCoordinates(new Telemetry(r.before),exported),"old export preserved as historical evidence, not fresh-position gate");
   assertTrue(!Protocol.xTrialMatchCoordinates(new Telemetry(r.after),exported),"export baseline refuses already returned position");
   assertTrue(Protocol.returnBaseline(true,Protocol.PRIOR_LEFT_OK,exported)!=null,"local confirmed result retained");
   assertTrue(Protocol.returnBaseline(true,"No visible movement",exported)==null&&Protocol.returnBaseline(true,Protocol.PRIOR_LEFT_OK,null)==null&&Protocol.returnBaseline(false,"Not recorded",new double[0])==null,"conflicting or corrupt local history cannot fall back");
-  assertTrue("0".equals(new Telemetry(r.after).x)&&"-74.9949".equals(new Telemetry(r.after).y)&&"152.801".equals(new Telemetry(r.after).z),"return readback unchanged Y/Z, not physical proof");
-  assertTrue(Collections.frequency(s.commands,"~M115")==3&&s.commands.get(11).equals("~G1 X0 F60"),"two preflight suites then one X trial; a postflight suite");
+  assertTrue("20".equals(new Telemetry(r.after).x)&&"-74.9949".equals(new Telemetry(r.after).y)&&"152.777".equals(new Telemetry(r.after).z),"right test readback unchanged Y/Z, not physical proof");
+  assertTrue(Collections.frequency(s.commands,"~M115")==3&&s.commands.get(11).equals("~G1 X20 F60"),"two preflight suites then one X trial; a postflight suite");
   s=new Scenario();s.xyz="X:80 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"home X near 80 outside central test range blocked");
-  s=new Scenario();s.xyz="X:-10 Y:-75 Z:152.8";s.referenceXYZ="X:-10 Y:-74 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"changed Y after capture blocked");
-  s=new Scenario();s.xyz="X:-10 Y:-75 Z:152.8";s.noTrialReference=true;r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"missing prepared reference blocked");
-  s=new Scenario();s.xyz="X:-10.16 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"outside return X minimum blocked");
-  s=new Scenario();s.xyz="X:-9.84 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"outside return X maximum blocked");
-  s=new Scenario();s.xyz="X:0 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"already returned X blocked");
+  s=new Scenario();s.xyz="X:10 Y:-75 Z:152.8";s.referenceXYZ="X:10 Y:-74 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"changed Y after capture blocked");
+  s=new Scenario();s.xyz="X:10 Y:-75 Z:152.8";s.noTrialReference=true;r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"missing prepared reference blocked");
+  s=new Scenario();s.xyz="X:7.99 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"outside return X minimum blocked");
+  s=new Scenario();s.xyz="X:12.01 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"outside return X maximum blocked");
+  s=new Scenario();s.xyz="X:20 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"already at target blocked");
+  s=new Scenario();s.xyz="X:-10 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"old negative X not eligible for positive-range test");
   s=new Scenario();s.xyz="X:-1000 Y:0 Z:0";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"sentinel blocked");
-  s=new Scenario();s.xyz="X:-10 Y:-75 Z:152.8";s.file="job.gx";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"file evidence required even READY");
-  s=new Scenario();s.xyz="X:-10 Y:-75 Z:152.8";s.bytes="1/100";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"progress blocks X trial");
-  s=new Scenario();s.xyz="X:-10 Y:-75 Z:152.8";s.state="PAUSED";s.mode="PAUSED";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"local touchscreen cannot send X trial");
-  s=new Scenario();s.xyz="X:-10 Y:-75 Z:152.8";s.secondXYZ="X:-9.96 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"unstable paired samples blocked");
-  s=new Scenario();s.xyz="X:-10 Y:-75 Z:152.8";s.target="200";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"heater target blocks X trial");
-  s=new Scenario();s.xyz="X:-10 Y:-75 Z:152.8";s.failAction=true;r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(r.sent&&!r.acknowledged&&r.released&&Collections.frequency(s.commands,"~G1 X0 F60")==1,"uncertain X trial never retries");
+  s=new Scenario();s.xyz="X:10 Y:-75 Z:152.8";s.file="job.gx";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"file evidence required even READY");
+  s=new Scenario();s.xyz="X:10 Y:-75 Z:152.8";s.bytes="1/100";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"progress blocks X trial");
+  s=new Scenario();s.xyz="X:10 Y:-75 Z:152.8";s.state="PAUSED";s.mode="PAUSED";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"local touchscreen cannot send X trial");
+  s=new Scenario();s.xyz="X:10 Y:-75 Z:152.8";s.secondXYZ="X:10.04 Y:-75 Z:152.8";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"unstable paired samples blocked");
+  s=new Scenario();s.xyz="X:10 Y:-75 Z:152.8";s.target="200";r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(!r.sent&&!s.mutating(),"heater target blocks X trial");
+  s=new Scenario();s.xyz="X:10 Y:-75 Z:152.8";s.failAction=true;r=s.run(Protocol.Operation.X_TRIAL,()->true);assertTrue(r.sent&&!r.acknowledged&&r.released&&Collections.frequency(s.commands,"~G1 X20 F60")==1,"uncertain X trial never retries");
   try{Protocol.exchange(new Socket(),"~M140 S50");throw new AssertionError("heater allowed");}catch(IllegalArgumentException expected){}
   try{Protocol.exchange(new Socket(),"~G1 X5");throw new AssertionError("jog allowed");}catch(IllegalArgumentException expected){}
   assertTrue(TemperatureDisplay.pair("16","0",TemperatureDisplay.Unit.FAHRENHEIT).equals("60.8°F / OFF"),"Fahrenheit/off");
