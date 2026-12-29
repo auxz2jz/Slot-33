@@ -10,7 +10,7 @@ public class ControlTest {
  static void assertTrue(boolean ok,String name){if(!ok)throw new AssertionError(name);}
  static class Scenario {
   String machine="FlashForge Adventurer III Pro", firmware="v2.0.9", state="READY", mode="READY", target="0";
-  boolean deny=false, failRead=false, failAction=false, failRelease=false, wrongLight=false;
+  boolean deny=false, failRead=false, failAction=false, failRelease=false, wrongLight=false;boolean changeAfterHome=false,homeSent=false;
   int led=1;
   final List<String> commands=Collections.synchronizedList(new ArrayList<>());
   String response(String line){
@@ -18,11 +18,11 @@ public class ControlTest {
    if(line.equals("~M602"))return failRelease?"error":"Control Release.";
    if(line.equals("~M115"))return "Machine Type: "+machine+"\r\nFirmware: "+firmware+"\r\nX: 150 Y: 150 Z: 150";
    if(line.equals("~M105"))return failRead?"error":"T0:16/"+target+" B:2/0";
-   if(line.equals("~M114"))return "X:0 Y:0 Z:0 A:0 B:0";
+   if(line.equals("~M114"))return homeSent&&changeAfterHome?"X:0 Y:0 Z:150 A:0 B:0":"X:0 Y:0 Z:0 A:0 B:0";
    if(line.equals("~M119"))return "Endstop: X-max:0 Y-max:0 Z-max:0\r\nMachineStatus: "+state+"\r\nMoveMode: "+mode+"\r\nLED: "+led;
    if(line.equals("~M27"))return "SD printing byte 0/100";
    if(line.startsWith("~M146")){if(failAction)return "error";if(!wrongLight)led=line.contains("r255")?1:0;return "CMD M146 Received.";}
-   if(line.startsWith("~G28"))return failAction?"error":"CMD G28 Received.";
+   if(line.startsWith("~G28")){homeSent=true;return failAction?"error":"CMD G28 Received.";}
    throw new AssertionError("Unexpected wire command "+line);
   }
   Protocol.ControlResult run(Protocol.Operation op,java.util.function.BooleanSupplier permitted)throws Exception{
@@ -38,8 +38,8 @@ public class ControlTest {
   assertTrue(r.sent&&r.acknowledged&&r.released&&r.readbackMatches&&new Telemetry(r.after).complete,"light off readback");
   assertTrue(s.commands.get(6).equals("~M146 r0 g0 b0 F0")&&Collections.frequency(s.commands,"~M146 r0 g0 b0 F0")==1,"exact single light command");
   s=new Scenario();s.led=0;r=s.run(Protocol.Operation.LIGHT_ON,()->true);assertTrue(r.readbackMatches&&s.led==1,"light on");
-  s=new Scenario();r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(r.sent&&r.acknowledged&&r.released&&!r.readbackMatches&&Collections.frequency(s.commands,"~G28")==1,"home ack not physical proof");
-  s=new Scenario();r=s.run(Protocol.Operation.HOME_XY,()->true);assertTrue(r.acknowledged&&s.commands.contains("~G28 X Y"),"XY only");
+  s=new Scenario();r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(r.sent&&r.acknowledged&&r.released&&!r.readbackMatches&&Collections.frequency(s.commands,"~G28")==1&&r.motionSamples==4&&!r.reportedMotionChange,"home ack not physical proof; four unchanged observations");
+  s=new Scenario();s.changeAfterHome=true;r=s.run(Protocol.Operation.HOME_XY,()->true);assertTrue(r.acknowledged&&s.commands.contains("~G28 X Y")&&r.reportedMotionChange,"XY only; reported change is diagnostic");
   s=new Scenario();s.state="BUILDING_FROM_SD";r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(!r.sent&&!s.mutating()&&r.released,"active print block");
   s=new Scenario();s.mode="MOVING";r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(!r.sent&&!s.mutating(),"moving block");
   s=new Scenario();s.target="200";r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(!r.sent&&!s.mutating(),"heater target block");
@@ -50,12 +50,24 @@ public class ControlTest {
   s=new Scenario();AtomicInteger n=new AtomicInteger();r=s.run(Protocol.Operation.HOME_ALL,()->n.incrementAndGet()==1);assertTrue(!r.sent&&r.released&&!s.mutating(),"authorization expired after preflight");
   s=new Scenario();s.failAction=true;r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(r.sent&&!r.acknowledged&&r.released&&Collections.frequency(s.commands,"~G28")==1,"no homing replay");
   s=new Scenario();s.failRelease=true;r=s.run(Protocol.Operation.LIGHT_OFF,()->true);assertTrue(!r.released&&r.sent,"release uncertainty");
-  s=new Scenario();s.wrongLight=true;r=s.run(Protocol.Operation.LIGHT_OFF,()->true);assertTrue(r.acknowledged&&!r.readbackMatches,"light verify");
+  s=new Scenario();s.wrongLight=true;r=s.run(Protocol.Operation.LIGHT_OFF,()->true);
+  Telemetry stale=new Telemetry(r.after);
+  assertTrue(r.acknowledged&&!r.readbackMatches&&r.connectionHealthy()&&r.readyForNextControl(),"user's stale LED flag is not loss of connection");
+  assertTrue(ControlPolicy.canOperate(true,false,false,false,r.connectionHealthy(),stale),"next light action remains enabled after old mismatch");
+  assertTrue(ControlPolicy.canResume(true,false,false,false,true,stale),"auto resume healthy status despite light mismatch");
+  assertTrue(!ControlPolicy.canResume(false,false,false,false,true,stale)&&!ControlPolicy.canResume(true,false,false,true,true,stale),"no resume on background or pending motion");
+  assertTrue(!ControlPolicy.canOperate(true,false,false,true,true,stale)&&ControlPolicy.canRefresh(true,false,false,false)&&ControlPolicy.canRecover(true,false,false,true,false),"pending motion blocks mutations, allows read-only reconnect and recovery");
+  assertTrue(!ControlPolicy.canOperate(true,true,false,false,true,stale)&&!ControlPolicy.canOperate(true,false,true,false,true,stale),"no overlapping transactions/dialog");
+  // The hardware logs reported LED=1 after every OFF and ON. Exercise alternating sessions.
+  for(Protocol.Operation op:new Protocol.Operation[]{Protocol.Operation.LIGHT_ON,Protocol.Operation.LIGHT_OFF,Protocol.Operation.LIGHT_ON,Protocol.Operation.LIGHT_OFF}){
+   s=new Scenario();s.wrongLight=true;r=s.run(op,()->true);
+   assertTrue(r.connectionHealthy()&&r.readyForNextControl()&&r.beforeLed.equals("1")&&r.afterLed.equals("1")&&ControlPolicy.canOperate(true,false,false,false,true,new Telemetry(r.after)),"stale LED flag repeat control");
+  }
   try{Protocol.exchange(new Socket(),"~M140 S50");throw new AssertionError("heater allowed");}catch(IllegalArgumentException expected){}
   try{Protocol.exchange(new Socket(),"~G1 X5");throw new AssertionError("jog allowed");}catch(IllegalArgumentException expected){}
   assertTrue(TemperatureDisplay.pair("16","0",TemperatureDisplay.Unit.FAHRENHEIT).equals("60.8°F / OFF"),"Fahrenheit/off");
   assertTrue(TemperatureDisplay.pair("2","50",TemperatureDisplay.Unit.BOTH).equals("2°C / 50°C\n35.6°F / 122°F"),"dual");
   assertTrue(TemperatureDisplay.actual("—",true).equals("—"),"unknown");
-  System.out.println("PASS: typed light/homing, same-session preflight, 8 refusal/uncertainty paths, readback, no replay, no heater/jog, temperatures and OFF");
+  System.out.println("PASS: typed light/homing, delayed unchanged/changed motion samples, safety refusals, stale LED=1 repeat-control regression, polling and recovery policy, no heater/jog, temperature units");
  }
 }

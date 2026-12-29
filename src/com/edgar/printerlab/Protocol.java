@@ -36,9 +36,16 @@ public final class Protocol {
  }
  public static final class ControlResult {
   public final Map<String,String> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
-  public boolean sent,acknowledged,released,readbackMatches;
+  public boolean sent,acknowledged,released,readbackMatches,reportedMotionChange;
+  public int motionSamples;
+  public long actionAckMs=-1;
+  public String beforeLed="—",afterLed="—";
+  // A stale firmware LED flag is NOT a communication failure.
+  public boolean connectionHealthy(){return acknowledged&&released&&new Telemetry(after).complete;}
+  public boolean readyForNextControl(){Telemetry t=new Telemetry(after);return connectionHealthy()&&supported(t)&&ready(t);}
+
   public String message="Not sent";
-  public String summary(){return "sent="+sent+"; acknowledged="+acknowledged+"; released="+released+"; readbackMatches="+readbackMatches+"; "+message;}
+  public String summary(){return "sent="+sent+"; acknowledged="+acknowledged+"; released="+released+"; readbackMatches="+readbackMatches+"; connectionHealthy="+connectionHealthy()+"; LED before="+beforeLed+" after="+afterLed+"; ackMs="+actionAckMs+"; motionSamples="+motionSamples+"; reportedMotionChange="+reportedMotionChange+"; "+message;}
  }
  static boolean zero(String v){try{return Double.parseDouble(v)==0;}catch(Exception e){return false;}}
  static boolean supported(Telemetry t){return "FlashForge Adventurer III Pro".equalsIgnoreCase(t.machine)&&"v2.0.9".equalsIgnoreCase(t.firmware)&&"150 × 150 × 150 mm".equals(t.volume);}
@@ -46,6 +53,7 @@ public final class Protocol {
  private static void readSuite(Socket s,Map<String,String> results,Observer cb)throws IOException{
   for(String cmd:QUERIES){cb.event("REQUEST",cmd,"control pre/postflight read-only");String r=exchange(s,cmd);results.put(cmd,r);cb.event(accepted(r)?"RESULT":"ERROR",cmd,r);if(!accepted(r))throw new IOException("Incomplete control pre/postflight");}
  }
+ private static String motionSignature(Telemetry t){return "state="+t.state+"; move="+t.moveMode+"; XYZ="+t.x+","+t.y+","+t.z+"; endstops="+t.endstops;}
  public static ControlResult control(String host,int port,Operation op,java.util.function.BooleanSupplier permitted,Observer cb)throws IOException{
   Objects.requireNonNull(op);Objects.requireNonNull(permitted);ControlResult result=new ControlResult();
   try(Socket s=new Socket()){s.connect(new InetSocketAddress(host,port),3500);cb.event("STATE","TCP","control connection opened");boolean acquired=false;
@@ -53,19 +61,33 @@ public final class Protocol {
     if(!permitted.getAsBoolean()){result.message="Authorization expired before session";return result;}
     cb.event("REQUEST","~M601 S1","control session request");String grant=exchange(s,"~M601 S1");result.before.put("Session",grant);cb.event(controlGranted(grant)?"RESULT":"ERROR","~M601 S1",grant);acquired=controlGranted(grant);
     if(!acquired){result.message="Control session denied; operation not sent";return result;}
-    readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);
+    readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);result.beforeLed=t.led;
     if(t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)){result.message="Preflight blocked: exact supported model/firmware, READY state and zero heater targets required";cb.event("ERROR","control preflight",result.message);return result;}
     if(!permitted.getAsBoolean()){result.message="Authorization expired before operation";cb.event("ERROR","control preflight",result.message);return result;}
     cb.event("STATE","control preflight","model, firmware, READY and zero heater targets confirmed immediately before operation");
     cb.event("REQUEST",op.command,"explicit single operation; never retried");result.sent=true;
-    String reply=wire(s,op.command,op.motion?45000:4000,op.motion?45000:2500);
+    long sentAt=System.nanoTime();String reply=wire(s,op.command,op.motion?45000:4000,op.motion?45000:2500);result.actionAckMs=(System.nanoTime()-sentAt)/1_000_000L;
     result.acknowledged=accepted(reply)&&reply.toUpperCase(Locale.ROOT).contains("CMD "+(op.motion?"G28":"M146")+" RECEIVED");
     cb.event(result.acknowledged?"RESULT":"ERROR",op.command,reply);
     if(!result.acknowledged){result.message="Operation delivery uncertain; do not repeat automatically";return result;}
+    // Collect a bounded series of read-only status samples, not additional movement commands.
+    if(op.motion){long sampleStart=System.nanoTime();String original=motionSignature(t);
+     for(int delay:new int[]{0,600,1400,2400}){
+      if(!permitted.getAsBoolean())break;
+      try{if(delay>0)Thread.sleep(delay);}catch(InterruptedException e){Thread.currentThread().interrupt();break;}
+      if(!permitted.getAsBoolean())break;
+      Map<String,String> sample=new LinkedHashMap<>();
+      for(String q:new String[]{"~M119","~M114"}){cb.event("REQUEST",q,"homing observation sample "+(result.motionSamples+1));String v=exchange(s,q);sample.put(q,v);cb.event(accepted(v)?"RESULT":"ERROR",q,v);if(!accepted(v))throw new IOException("Motion sample incomplete");}
+      Telemetry d=new Telemetry(sample);result.motionSamples++;if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
+      cb.event("RESULT","home sample","elapsedMs="+((System.nanoTime()-sampleStart)/1_000_000L)+"; "+motionSignature(d)+"; changed="+result.reportedMotionChange);
+     }
+    }
+    if(!permitted.getAsBoolean()){result.message="Acknowledged; left foreground before postflight; recovery required";return result;}
     result.after.put("Session",grant);readSuite(s,result.after,cb);
-    Telemetry post=new Telemetry(result.after);
+    Telemetry post=new Telemetry(result.after);result.afterLed=post.led;
     result.readbackMatches=!op.motion&&(op==Operation.LIGHT_ON?"1":"0").equals(post.led);
-    result.message=op.motion?"Homing acknowledged; physical completion is NOT proven":result.readbackMatches?"Light state matches readback":"Light acknowledgement received; state unconfirmed";
+    if(op.motion&&!motionSignature(t).equals(motionSignature(post)))result.reportedMotionChange=true;
+    result.message=op.motion?(result.reportedMotionChange?"Homing acknowledged; reported changes observed, physical completion unverified":"Homing acknowledged; no reported motion change, inspect printer"):(result.readbackMatches?"Light command acknowledged; firmware flag matches":"Light command acknowledged; firmware flag disagrees, verify visually");
    }catch(IOException e){result.message=(result.sent?"Operation may have executed; inspect printer before any further action: ":"Preflight failed: ")+e.getClass().getSimpleName();cb.event("ERROR","control",result.message);}
    finally{if(acquired){try{cb.event("REQUEST","~M602","release control session");String rel=exchange(s,"~M602");result.released=controlReleased(rel);result.before.put("~M602",rel);result.after.put("~M602",rel);cb.event(result.released?"RESULT":"ERROR","~M602",rel);}catch(IOException e){cb.event("ERROR","~M602","Release unconfirmed: "+e.getClass().getSimpleName());}}}
   }return result;
