@@ -30,8 +30,9 @@ public final class Telemetry {
   // It is not sufficient by itself to prove that no print job exists.
   String printed=match(bytes,"SD printing byte\\s+(\\d+)\\s*/\\s*(\\d+)",1), totalBytes=match(bytes,"SD printing byte\\s+(\\d+)\\s*/\\s*(\\d+)",2);
   idleByteCounter="0".equals(printed)&&"100".equals(totalBytes);
-  Matcher file=Pattern.compile("(?im)^CurrentFile:[ \t]*([^\\r\\n]*)").matcher(status);
-  currentFileKnown=file.find(); currentFileEmpty=currentFileKnown&&file.group(1).trim().isEmpty();
+  String jobEvidence=match(status,"^JobFileEvidence:[ \t]*(EMPTY|PRESENT|UNKNOWN)[ \t]*$",1);
+  currentFileKnown="EMPTY".equalsIgnoreCase(jobEvidence)||"PRESENT".equalsIgnoreCase(jobEvidence);
+  currentFileEmpty="EMPTY".equalsIgnoreCase(jobEvidence);
   String progressValue="—";
   if("READY".equalsIgnoreCase(state))progressValue="Idle (READY)";
   else {String a=match(bytes,"SD printing byte\\s+(\\d+)\\s*/\\s*(\\d+)",1),b=match(bytes,"SD printing byte\\s+(\\d+)\\s*/\\s*(\\d+)",2);try{long done=Long.parseLong(a),total=Long.parseLong(b);if(total>0&&done<=total)progressValue=String.format(Locale.US,"%.1f%% (file bytes)",100.0*done/total);}catch(NumberFormatException ignored){}}
@@ -39,5 +40,5 @@ public final class Telemetry {
   int count=0;for(String q:Protocol.QUERIES)if(Protocol.accepted(replies.get(q)))count++;acknowledged=count;
   released=Protocol.controlReleased(replies.get("~M602"));complete=count==Protocol.QUERIES.length&&released&&Protocol.controlGranted(replies.get("Session"));
  }
- public String summary(){return "ack="+acknowledged+"/5; release="+released+"; state="+state+"; nozzle="+nozzle+"/"+nozzleTarget+"; bed="+bed+"/"+bedTarget+"; XYZ="+x+","+y+","+z+"; progress="+progress+"; move="+moveMode+"; idleByteCounter="+idleByteCounter+"; currentFileKnown="+currentFileKnown+"; currentFileEmpty="+currentFileEmpty;}
+ public String summary(){return "ack="+acknowledged+"/5; release="+released+"; state="+state+"; nozzle="+nozzle+"/"+nozzleTarget+"; bed="+bed+"/"+bedTarget+"; XYZ="+x+","+y+","+z+"; progress="+progress+"; move="+moveMode+"; idleByteCounter="+idleByteCounter+"; jobFileEvidence="+(currentFileKnown?(currentFileEmpty?"EMPTY":"PRESENT"):"UNKNOWN");}
 }

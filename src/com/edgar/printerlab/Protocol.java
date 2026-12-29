@@ -7,6 +7,17 @@ public final class Protocol {
  public interface Observer {void event(String kind,String cmd,String info);}
  public static boolean localIpv4(String h){if(h==null||!h.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))return false;String[] a=h.split("\\.");int[] n=new int[4];for(int i=0;i<4;i++){n[i]=Integer.parseInt(a[i]);if(n[i]>255)return false;}return n[3]>0&&n[3]<255&&(n[0]==10||(n[0]==172&&n[1]>=16&&n[1]<=31)||(n[0]==192&&n[1]==168));}
  public static String redacted(String s){return s.replaceAll("(?im)^.*(?:serial|registration|mac address|wifi mac|password|token|secret|machine name|printer name|currentfile|\\bSN\\s*:).*$","[identifier omitted]").replaceAll("(?i)\\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\\b","[MAC]").replaceAll("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b","[IP]");}
+ // Normalize the file field before redaction. Keep only the existence state;
+ // never carry the filename out of the wire parser or into a log.
+ static String sanitizeStatusReply(String raw){
+  java.util.regex.Matcher f=java.util.regex.Pattern.compile("(?im)^CurrentFile[ \t]*:[ \t]*([^\\r\\n]*)").matcher(raw);
+  String evidence="UNKNOWN";
+  if(f.find()){evidence=f.group(1).trim().isEmpty()?"EMPTY":"PRESENT";if(f.find())evidence="UNKNOWN";}
+  // Do not accept a preexisting derived marker from the wire.
+  String cleaned=redacted(raw.replaceAll("(?im)^JobFileEvidence[ \t]*:[^\\r\\n]*","[field omitted]"));
+  // Preserve the final 'ok' terminator and keep the marker on its own line.
+  return "JobFileEvidence: "+evidence+"\r\n"+cleaned;
+ }
  public static boolean accepted(String result){return result!=null&&result.toLowerCase(Locale.ROOT).matches("(?s).*\\bok\\s*$")&&!result.toLowerCase(Locale.ROOT).matches("(?s).*(error|unknown command|unsupported|busy|denied|failed).*");}
  public static boolean controlGranted(String s){return accepted(s)&&s.toLowerCase(Locale.ROOT).contains("control success");}
  public static boolean controlReleased(String s){return accepted(s)&&s.toLowerCase(Locale.ROOT).contains("control release");}
@@ -24,7 +35,8 @@ public final class Protocol {
    if(b=='\n'&&buf.toString("UTF-8").trim().toLowerCase(Locale.ROOT).matches("(?s).*\\bok\\s*$"))break;
   }catch(SocketTimeoutException e){if(buf.size()>0)break;throw e;}}
   if(buf.size()==0)throw new EOFException("Printer returned no data");
-  return redacted(buf.toString("UTF-8").trim());
+  String raw=buf.toString("UTF-8").trim();
+  return command.equals("~M119")?sanitizeStatusReply(raw):redacted(raw);
  }
  public enum Operation {
   LIGHT_ON("~M146 r255 g255 b255 F0","Light on",false),
