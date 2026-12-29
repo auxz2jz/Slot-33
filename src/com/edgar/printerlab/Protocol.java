@@ -12,11 +12,63 @@ public final class Protocol {
  public static boolean controlReleased(String s){return accepted(s)&&s.toLowerCase(Locale.ROOT).contains("control release");}
  static String exchange(Socket s,String command)throws IOException{
   if(!command.equals("~M601 S1")&&!command.equals("~M602")&&!Arrays.asList(QUERIES).contains(command))throw new IllegalArgumentException("Only fixed read-only probes allowed");
+  return wire(s,command,4000,2500);
+ }
+ // Never expose this transport as a free-form command entry. Only fixed read queries and
+ // the typed, preflight-checked operation enum below can reach it.
+ private static String wire(Socket s,String command,int deadlineMs,int readMs)throws IOException{
   s.getOutputStream().write((command+"\r\n").getBytes(StandardCharsets.US_ASCII));s.getOutputStream().flush();
-  ByteArrayOutputStream buf=new ByteArrayOutputStream();long deadline=System.nanoTime()+4_000_000_000L;InputStream in=s.getInputStream();
-  while(buf.size()<32768&&System.nanoTime()<deadline){try{int b=in.read();if(b<0)break;buf.write(b);if(b=='\n'&&buf.toString("UTF-8").trim().toLowerCase(Locale.ROOT).matches("(?s).*\\bok\\s*$"))break;}catch(SocketTimeoutException e){if(buf.size()>0)break;throw e;}}
+  ByteArrayOutputStream buf=new ByteArrayOutputStream();long deadline=System.nanoTime()+deadlineMs*1_000_000L;InputStream in=s.getInputStream();
+  while(buf.size()<32768&&System.nanoTime()<deadline){try{
+   long remain=Math.max(1,(deadline-System.nanoTime())/1_000_000L);s.setSoTimeout((int)Math.min(readMs,remain));int b=in.read();if(b<0)break;buf.write(b);
+   if(b=='\n'&&buf.toString("UTF-8").trim().toLowerCase(Locale.ROOT).matches("(?s).*\\bok\\s*$"))break;
+  }catch(SocketTimeoutException e){if(buf.size()>0)break;throw e;}}
   if(buf.size()==0)throw new EOFException("Printer returned no data");
   return redacted(buf.toString("UTF-8").trim());
+ }
+ public enum Operation {
+  LIGHT_ON("~M146 r255 g255 b255 F0","Light on",false),
+  LIGHT_OFF("~M146 r0 g0 b0 F0","Light off",false),
+  HOME_ALL("~G28","Home all axes",true),
+  HOME_XY("~G28 X Y","Home X and Y",true);
+  final String command;public final String title;public final boolean motion;
+  Operation(String c,String t,boolean m){command=c;title=t;motion=m;}
+ }
+ public static final class ControlResult {
+  public final Map<String,String> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
+  public boolean sent,acknowledged,released,readbackMatches;
+  public String message="Not sent";
+  public String summary(){return "sent="+sent+"; acknowledged="+acknowledged+"; released="+released+"; readbackMatches="+readbackMatches+"; "+message;}
+ }
+ static boolean zero(String v){try{return Double.parseDouble(v)==0;}catch(Exception e){return false;}}
+ static boolean supported(Telemetry t){return "FlashForge Adventurer III Pro".equalsIgnoreCase(t.machine)&&"v2.0.9".equalsIgnoreCase(t.firmware)&&"150 × 150 × 150 mm".equals(t.volume);}
+ static boolean ready(Telemetry t){return "READY".equalsIgnoreCase(t.state)&&"READY".equalsIgnoreCase(t.moveMode)&&zero(t.nozzleTarget)&&zero(t.bedTarget);}
+ private static void readSuite(Socket s,Map<String,String> results,Observer cb)throws IOException{
+  for(String cmd:QUERIES){cb.event("REQUEST",cmd,"control pre/postflight read-only");String r=exchange(s,cmd);results.put(cmd,r);cb.event(accepted(r)?"RESULT":"ERROR",cmd,r);if(!accepted(r))throw new IOException("Incomplete control pre/postflight");}
+ }
+ public static ControlResult control(String host,int port,Operation op,java.util.function.BooleanSupplier permitted,Observer cb)throws IOException{
+  Objects.requireNonNull(op);Objects.requireNonNull(permitted);ControlResult result=new ControlResult();
+  try(Socket s=new Socket()){s.connect(new InetSocketAddress(host,port),3500);cb.event("STATE","TCP","control connection opened");boolean acquired=false;
+   try{
+    if(!permitted.getAsBoolean()){result.message="Authorization expired before session";return result;}
+    cb.event("REQUEST","~M601 S1","control session request");String grant=exchange(s,"~M601 S1");result.before.put("Session",grant);cb.event(controlGranted(grant)?"RESULT":"ERROR","~M601 S1",grant);acquired=controlGranted(grant);
+    if(!acquired){result.message="Control session denied; operation not sent";return result;}
+    readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);
+    if(t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)){result.message="Preflight blocked: exact supported model/firmware, READY state and zero heater targets required";cb.event("ERROR","control preflight",result.message);return result;}
+    if(!permitted.getAsBoolean()){result.message="Authorization expired before operation";cb.event("ERROR","control preflight",result.message);return result;}
+    cb.event("STATE","control preflight","model, firmware, READY and zero heater targets confirmed immediately before operation");
+    cb.event("REQUEST",op.command,"explicit single operation; never retried");result.sent=true;
+    String reply=wire(s,op.command,op.motion?45000:4000,op.motion?45000:2500);
+    result.acknowledged=accepted(reply)&&reply.toUpperCase(Locale.ROOT).contains("CMD "+(op.motion?"G28":"M146")+" RECEIVED");
+    cb.event(result.acknowledged?"RESULT":"ERROR",op.command,reply);
+    if(!result.acknowledged){result.message="Operation delivery uncertain; do not repeat automatically";return result;}
+    result.after.put("Session",grant);readSuite(s,result.after,cb);
+    Telemetry post=new Telemetry(result.after);
+    result.readbackMatches=!op.motion&&(op==Operation.LIGHT_ON?"1":"0").equals(post.led);
+    result.message=op.motion?"Homing acknowledged; physical completion is NOT proven":result.readbackMatches?"Light state matches readback":"Light acknowledgement received; state unconfirmed";
+   }catch(IOException e){result.message=(result.sent?"Operation may have executed; inspect printer before any further action: ":"Preflight failed: ")+e.getClass().getSimpleName();cb.event("ERROR","control",result.message);}
+   finally{if(acquired){try{cb.event("REQUEST","~M602","release control session");String rel=exchange(s,"~M602");result.released=controlReleased(rel);result.before.put("~M602",rel);result.after.put("~M602",rel);cb.event(result.released?"RESULT":"ERROR","~M602",rel);}catch(IOException e){cb.event("ERROR","~M602","Release unconfirmed: "+e.getClass().getSimpleName());}}}
+  }return result;
  }
  public static Map<String,String> probe(String host,int port,Observer cb)throws IOException{
   Map<String,String> results=new LinkedHashMap<>();try(Socket s=new Socket()){s.connect(new InetSocketAddress(host,port),3500);s.setSoTimeout(2500);cb.event("STATE","TCP","connected");

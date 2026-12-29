@@ -1,0 +1,61 @@
+package com.edgar.printerlab;
+
+import java.net.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class ControlTest {
+ static void assertTrue(boolean ok,String name){if(!ok)throw new AssertionError(name);}
+ static class Scenario {
+  String machine="FlashForge Adventurer III Pro", firmware="v2.0.9", state="READY", mode="READY", target="0";
+  boolean deny=false, failRead=false, failAction=false, failRelease=false, wrongLight=false;
+  int led=1;
+  final List<String> commands=Collections.synchronizedList(new ArrayList<>());
+  String response(String line){
+   if(line.equals("~M601 S1"))return deny?"Control Denied.":"Control Success V2.1.";
+   if(line.equals("~M602"))return failRelease?"error":"Control Release.";
+   if(line.equals("~M115"))return "Machine Type: "+machine+"\r\nFirmware: "+firmware+"\r\nX: 150 Y: 150 Z: 150";
+   if(line.equals("~M105"))return failRead?"error":"T0:16/"+target+" B:2/0";
+   if(line.equals("~M114"))return "X:0 Y:0 Z:0 A:0 B:0";
+   if(line.equals("~M119"))return "Endstop: X-max:0 Y-max:0 Z-max:0\r\nMachineStatus: "+state+"\r\nMoveMode: "+mode+"\r\nLED: "+led;
+   if(line.equals("~M27"))return "SD printing byte 0/100";
+   if(line.startsWith("~M146")){if(failAction)return "error";if(!wrongLight)led=line.contains("r255")?1:0;return "CMD M146 Received.";}
+   if(line.startsWith("~G28"))return failAction?"error":"CMD G28 Received.";
+   throw new AssertionError("Unexpected wire command "+line);
+  }
+  Protocol.ControlResult run(Protocol.Operation op,java.util.function.BooleanSupplier permitted)throws Exception{
+   try(ServerSocket server=new ServerSocket(0)){
+    Thread mock=new Thread(()->{try(Socket c=server.accept()){BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream()));String line;while((line=r.readLine())!=null){commands.add(line);String ans=response(line);c.getOutputStream().write((ans+"\r\nok\r\n").getBytes(StandardCharsets.UTF_8));c.getOutputStream().flush();if(line.equals("~M602"))break;}}catch(Exception e){throw new RuntimeException(e);}});
+    mock.start();try{return Protocol.control("127.0.0.1",server.getLocalPort(),op,permitted,(k,c,m)->{});}finally{mock.join(3000);assertTrue(!mock.isAlive(),"mock socket closed");}
+   }
+  }
+  boolean mutating(){for(String c:commands)if(c.startsWith("~M146")||c.startsWith("~G28"))return true;return false;}
+ }
+ public static void main(String[] args)throws Exception{
+  Scenario s=new Scenario();Protocol.ControlResult r=s.run(Protocol.Operation.LIGHT_OFF,()->true);
+  assertTrue(r.sent&&r.acknowledged&&r.released&&r.readbackMatches&&new Telemetry(r.after).complete,"light off readback");
+  assertTrue(s.commands.get(6).equals("~M146 r0 g0 b0 F0")&&Collections.frequency(s.commands,"~M146 r0 g0 b0 F0")==1,"exact single light command");
+  s=new Scenario();s.led=0;r=s.run(Protocol.Operation.LIGHT_ON,()->true);assertTrue(r.readbackMatches&&s.led==1,"light on");
+  s=new Scenario();r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(r.sent&&r.acknowledged&&r.released&&!r.readbackMatches&&Collections.frequency(s.commands,"~G28")==1,"home ack not physical proof");
+  s=new Scenario();r=s.run(Protocol.Operation.HOME_XY,()->true);assertTrue(r.acknowledged&&s.commands.contains("~G28 X Y"),"XY only");
+  s=new Scenario();s.state="BUILDING_FROM_SD";r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(!r.sent&&!s.mutating()&&r.released,"active print block");
+  s=new Scenario();s.mode="MOVING";r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(!r.sent&&!s.mutating(),"moving block");
+  s=new Scenario();s.target="200";r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(!r.sent&&!s.mutating(),"heater target block");
+  s=new Scenario();s.machine="Other printer";r=s.run(Protocol.Operation.LIGHT_OFF,()->true);assertTrue(!r.sent&&!s.mutating(),"identity block");
+  s=new Scenario();s.firmware="v2.1.0";r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(!r.sent&&!s.mutating(),"firmware block");
+  s=new Scenario();s.deny=true;r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(!r.sent&&s.commands.size()==1,"denied session");
+  s=new Scenario();s.failRead=true;r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(!r.sent&&r.released&&!s.mutating(),"failed preflight");
+  s=new Scenario();AtomicInteger n=new AtomicInteger();r=s.run(Protocol.Operation.HOME_ALL,()->n.incrementAndGet()==1);assertTrue(!r.sent&&r.released&&!s.mutating(),"authorization expired after preflight");
+  s=new Scenario();s.failAction=true;r=s.run(Protocol.Operation.HOME_ALL,()->true);assertTrue(r.sent&&!r.acknowledged&&r.released&&Collections.frequency(s.commands,"~G28")==1,"no homing replay");
+  s=new Scenario();s.failRelease=true;r=s.run(Protocol.Operation.LIGHT_OFF,()->true);assertTrue(!r.released&&r.sent,"release uncertainty");
+  s=new Scenario();s.wrongLight=true;r=s.run(Protocol.Operation.LIGHT_OFF,()->true);assertTrue(r.acknowledged&&!r.readbackMatches,"light verify");
+  try{Protocol.exchange(new Socket(),"~M140 S50");throw new AssertionError("heater allowed");}catch(IllegalArgumentException expected){}
+  try{Protocol.exchange(new Socket(),"~G1 X5");throw new AssertionError("jog allowed");}catch(IllegalArgumentException expected){}
+  assertTrue(TemperatureDisplay.pair("16","0",TemperatureDisplay.Unit.FAHRENHEIT).equals("60.8°F / OFF"),"Fahrenheit/off");
+  assertTrue(TemperatureDisplay.pair("2","50",TemperatureDisplay.Unit.BOTH).equals("2°C / 50°C\n35.6°F / 122°F"),"dual");
+  assertTrue(TemperatureDisplay.actual("—",true).equals("—"),"unknown");
+  System.out.println("PASS: typed light/homing, same-session preflight, 8 refusal/uncertainty paths, readback, no replay, no heater/jog, temperatures and OFF");
+ }
+}

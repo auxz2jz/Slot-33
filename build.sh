@@ -18,5 +18,5 @@ fi
 "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output build/dex build/classes.jar
 (cd build/dex && zip -q ../base.apk classes.dex)
 "$BUILD_TOOLS/zipalign" -f 4 build/base.apk build/aligned.apk
-"$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias printerlab --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out build/Printer-Lab-v0.2.0.apk build/aligned.apk
-"$BUILD_TOOLS/apksigner" verify --verbose build/Printer-Lab-v0.2.0.apk
+"$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias printerlab --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out build/Printer-Lab-v0.3.0.apk build/aligned.apk
+"$BUILD_TOOLS/apksigner" verify --verbose build/Printer-Lab-v0.3.0.apk
