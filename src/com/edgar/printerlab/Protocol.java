@@ -62,20 +62,30 @@ public final class Protocol {
  }
  static boolean zero(String v){try{return Double.parseDouble(v)==0;}catch(Exception e){return false;}}
  static boolean supported(Telemetry t){return "FlashForge Adventurer III Pro".equalsIgnoreCase(t.machine)&&"v2.0.9".equalsIgnoreCase(t.firmware)&&"150 × 150 × 150 mm".equals(t.volume);}
- // Narrow test eligibility only: the locally observed home reported all zeros.
- // Not a calibrated machine envelope; do not use it for general jogging.
- static boolean xTrialOrigin(Telemetry t){
-  if(t==null||t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)||!t.idleByteCounter||!t.currentFileKnown||!t.currentFileEmpty)return false;
-  double[] p=AxisMapping.position(t);if(p==null)return false;
-  for(double v:p)if(Math.abs(v)>0.05)return false;
+ // Narrow trial prerequisites, not a travel envelope. At a user-verified
+ // central location with X 0..4 mm, fixed X -0.5 is a small left request
+ // under both the observed absolute and conventional relative interpretations.
+ static boolean xTrialPosition(Telemetry t,boolean allowLocal){
+  if(t==null||t.acknowledged!=QUERIES.length||!supported(t)||!(ready(t)||(allowLocal&&ControlPolicy.localPaused(t)))||!t.idleByteCounter||!t.currentFileKnown||!t.currentFileEmpty)return false;
+  double[] p=AxisMapping.position(t);
+  return p!=null&&p[0]>=-0.05&&p[0]<=4.0;
+ }
+ static boolean xTrialMatch(Telemetry t,Telemetry ref){
+  double[] a=AxisMapping.position(t),b=AxisMapping.position(ref);
+  if(a==null||b==null)return false;
+  for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.15)return false;
   return true;
  }
+ static boolean xTrialOrigin(Telemetry t){return xTrialPosition(t,false);}
  static boolean ready(Telemetry t){return "READY".equalsIgnoreCase(t.state)&&"READY".equalsIgnoreCase(t.moveMode)&&zero(t.nozzleTarget)&&zero(t.bedTarget);}
  private static void readSuite(Socket s,Map<String,String> results,Observer cb)throws IOException{
   for(String cmd:QUERIES){cb.event("REQUEST",cmd,"control pre/postflight read-only");String r=exchange(s,cmd);results.put(cmd,r);cb.event(accepted(r)?"RESULT":"ERROR",cmd,r);if(!accepted(r))throw new IOException("Incomplete control pre/postflight");}
  }
  private static String motionSignature(Telemetry t){return "state="+t.state+"; move="+t.moveMode+"; XYZ="+t.x+","+t.y+","+t.z+"; endstops="+t.endstops;}
  public static ControlResult control(String host,int port,Operation op,java.util.function.BooleanSupplier permitted,Observer cb)throws IOException{
+  return control(host,port,op,null,permitted,cb);
+ }
+ static ControlResult control(String host,int port,Operation op,Telemetry trialReference,java.util.function.BooleanSupplier permitted,Observer cb)throws IOException{
   Objects.requireNonNull(op);Objects.requireNonNull(permitted);ControlResult result=new ControlResult();
   try(Socket s=new Socket()){s.connect(new InetSocketAddress(host,port),3500);cb.event("STATE","TCP","control connection opened");boolean acquired=false;
    try{
@@ -85,14 +95,14 @@ public final class Protocol {
     readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);result.beforeLed=t.led;
     if(t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)){result.message="Preflight blocked: exact supported model/firmware, READY state and zero heater targets required";cb.event("ERROR","control preflight",result.message);return result;}
     if(op==Operation.X_TRIAL){
-     if(!xTrialOrigin(t)){result.message="X trial blocked: fresh READY, empty job and near-zero XYZ origin required";cb.event("ERROR","X trial preflight",result.message+"; "+t.summary());return result;}
+     if(trialReference==null||!trialReference.complete||!xTrialPosition(trialReference,true)||!xTrialOrigin(t)||!xTrialMatch(t,trialReference)){result.message="X trial blocked: READY, empty job, central X range and unchanged prepared reference required";cb.event("ERROR","X trial preflight",result.message+"; "+t.summary());return result;}
      try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();result.message="X trial preflight interrupted";return result;}
      if(!permitted.getAsBoolean()){result.message="X trial authorization expired";return result;}
      readSuite(s,result.before,cb);Telemetry second=new Telemetry(result.before);
-     if(!xTrialOrigin(second)){result.message="X trial blocked: second origin sample disagreed or unsafe status";cb.event("ERROR","X trial preflight",result.message+"; "+second.summary());return result;}
+     if(!xTrialOrigin(second)||!xTrialMatch(second,trialReference)){result.message="X trial blocked: second sample disagreed with prepared reference or unsafe status";cb.event("ERROR","X trial preflight",result.message+"; "+second.summary());return result;}
      double[] a=AxisMapping.position(t),b=AxisMapping.position(second);
-     for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.03){result.message="X trial blocked: origin readings unstable";cb.event("ERROR","X trial preflight",result.message);return result;}
-     cb.event("STATE","X trial preflight","paired near-zero origin; zero targets; empty job; nominal X -0.5 mm only; physical travel not guaranteed");t=second;
+     for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.03){result.message="X trial blocked: stationary readings unstable";cb.event("ERROR","X trial preflight",result.message);return result;}
+     cb.event("STATE","X trial preflight","paired stationary samples match prepared central reference; zero targets; empty job; fixed X -0.5 target only; physical travel not guaranteed");t=second;
     }
     if(!permitted.getAsBoolean()){result.message="Authorization expired before operation";cb.event("ERROR","control preflight",result.message);return result;}
     cb.event("STATE","control preflight","model, firmware, READY and zero heater targets confirmed immediately before operation");
