@@ -10,7 +10,7 @@ public class ControlTest {
  static void assertTrue(boolean ok,String name){if(!ok)throw new AssertionError(name);}
  static class Scenario {
   String machine="FlashForge Adventurer III Pro", firmware="v2.0.9", state="READY", mode="READY", target="0";
-  boolean relativeJog=false,lateJogEndstop=false; int jogSends=0; boolean deny=false, failRead=false, failAction=false, failRelease=false, wrongLight=false;boolean changeAfterHome=false,homeSent=false;
+  boolean relativeJog=false,lateJogEndstop=false,modeAck=false,releaseMovedSwitch=false,shiftAfterMode=false; boolean modeRequested=false; int jogSends=0; boolean deny=false, failRead=false, failAction=false, failRelease=false, wrongLight=false;boolean changeAfterHome=false,homeSent=false;
   int led=1; String xyz="X:0 Y:0 Z:0",file="",bytes="0/100",secondXYZ=null; int positionReads=0; boolean trialSent=false, yTrialSent=false, noTrialReference=false; String referenceXYZ=null,endstopText="X-max:0 Y-max:0 Z-max:0",referenceEndstops=null;
   final List<String> commands=Collections.synchronizedList(new ArrayList<>());
   String response(String line){
@@ -18,11 +18,12 @@ public class ControlTest {
    if(line.equals("~M602"))return failRelease?"error":"Control Release.";
    if(line.equals("~M115"))return "Machine Type: "+machine+"\r\nFirmware: "+firmware+"\r\nX: 150 Y: 150 Z: 150";
    if(line.equals("~M105"))return failRead?"error":"T0:16/"+target+" B:2/0";
-   if(line.equals("~M114")){positionReads++;return (trialSent?xyz.replaceFirst("X:[^ ]+","X:20"):yTrialSent?xyz.replaceFirst("Y:[^ ]+","Y:10"):homeSent&&changeAfterHome?"X:0 Y:0 Z:150":secondXYZ!=null&&positionReads>=2?secondXYZ:xyz)+" A:0 B:0";}
+   if(line.equals("~M114")){positionReads++;if(modeRequested&&shiftAfterMode)return "X:78 Y:-74.995 Z:152.801 A:0 B:0";return (trialSent?xyz.replaceFirst("X:[^ ]+","X:20"):yTrialSent?xyz.replaceFirst("Y:[^ ]+","Y:10"):homeSent&&changeAfterHome?"X:0 Y:0 Z:150":secondXYZ!=null&&positionReads>=2?secondXYZ:xyz)+" A:0 B:0";}
    if(line.equals("~M119"))return "Endstop: "+endstopText+"\r\nMachineStatus: "+state+"\r\nMoveMode: "+mode+"\r\nLED: "+led+"\r\nCurrentFile: "+file;
    if(line.equals("~M27"))return "SD printing byte "+bytes;
+   if(line.equals("~G90")){modeRequested=true;return modeAck?"CMD G90 Received.":"unknown command";}
    if(line.startsWith("~M146")){if(failAction)return "error";if(!wrongLight)led=line.contains("r255")?1:0;return "CMD M146 Received.";}
-   if(line.matches("~G1 [XYZ]-?[0-9]+\\.[0-9]{3} F60")){String v=line.split(" ")[1],axis=v.substring(0,1);double target=Double.parseDouble(v.substring(1));if(relativeJog){java.util.regex.Matcher m=java.util.regex.Pattern.compile(axis+":[^ ]+").matcher(xyz);if(m.find())target+=Double.parseDouble(m.group().substring(2));}xyz=xyz.replaceFirst(axis+":[^ ]+",axis+":"+String.format(java.util.Locale.US,"%.3f",target));jogSends++;if(lateJogEndstop)endstopText=endstopText.replace(axis+"-max:0",axis+"-max:1");return failAction?"error":"CMD G1 Received.";}
+   if(line.matches("~G1 [XYZ]-?[0-9]+\\.[0-9]{3} F60")){String v=line.split(" ")[1],axis=v.substring(0,1);double target=Double.parseDouble(v.substring(1));if(relativeJog){java.util.regex.Matcher m=java.util.regex.Pattern.compile(axis+":[^ ]+").matcher(xyz);if(m.find())target+=Double.parseDouble(m.group().substring(2));}xyz=xyz.replaceFirst(axis+":[^ ]+",axis+":"+String.format(java.util.Locale.US,"%.3f",target));jogSends++;if(releaseMovedSwitch)endstopText=endstopText.replace(axis+"-max:1",axis+"-max:0");if(lateJogEndstop)endstopText=endstopText.replace(axis+"-max:0",axis+"-max:1");return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 Y0 F60")){xyz=xyz.replaceFirst("Y:[^ ]+","Y:0");return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 X10 F60")){xyz=xyz.replaceFirst("X:[^ ]+","X:10");return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 X20 F60")){trialSent=true;return failAction?"error":"CMD G1 Received.";}

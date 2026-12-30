@@ -41,6 +41,7 @@ public final class Protocol {
  public enum Operation {
   LIGHT_ON("~M146 r255 g255 b255 F0","Light on",false),
   LIGHT_OFF("~M146 r0 g0 b0 F0","Light off",false),
+  PROFILE_HOME_ALL("~G28","Home all axes & capture",true),
   HOME_ALL("~G28","Home all axes",true),
   HOME_XY("~G28 X Y","Home X and Y",true),
   X_TRIAL("~G1 X20 F60","One-shot X-right movement trial",true),
@@ -52,7 +53,10 @@ public final class Protocol {
   JOG_X_LEFT("","X left",true), JOG_X_RIGHT("","X right",true),
   JOG_Y_BACK("","Y backward",true), JOG_Y_FRONT("","Y forward",true),
   JOG_Z_DOWN("","Z down — first vertical trial",true), JOG_Z_UP("","Z up — return vertical trial",true),
-  JOG_Z_REPEAT_DOWN("","Z down",true), JOG_Z_REPEAT_UP("","Z up",true);
+  JOG_Z_REPEAT_DOWN("","Z down",true), JOG_Z_REPEAT_UP("","Z up",true),
+  HOME_JOG_X_LEFT("","X left",true), HOME_JOG_X_RIGHT("","X right",true),
+  HOME_JOG_Y_BACK("","Y back",true), HOME_JOG_Y_FRONT("","Y front",true),
+  HOME_JOG_Z_DOWN("","Z down",true), HOME_JOG_Z_UP("","Z up",true);
   final String command;public final String title;public final boolean motion;
   Operation(String c,String t,boolean m){command=c;title=t;motion=m;}
   boolean guidedTrial(){return this==X_TRIAL||this==Y_TRIAL||XYTrialSequence.isPlanned(this);}
@@ -60,6 +64,7 @@ public final class Protocol {
  public static final class ControlResult {
   public final Map<String,String> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
   public boolean sent,acknowledged,released,readbackMatches,reportedMotionChange;
+  public boolean absoluteModeAcknowledged;
   public int motionSamples; public boolean samplesConsistent=true;
   public long actionAckMs=-1;
   public String beforeLed="—",afterLed="—";
@@ -68,7 +73,7 @@ public final class Protocol {
   public boolean readyForNextControl(){Telemetry t=new Telemetry(after);return connectionHealthy()&&supported(t)&&ready(t);}
 
   public String message="Not sent";
-  public String summary(){return "sent="+sent+"; acknowledged="+acknowledged+"; released="+released+"; readbackMatches="+readbackMatches+"; connectionHealthy="+connectionHealthy()+"; LED before="+beforeLed+" after="+afterLed+"; ackMs="+actionAckMs+"; motionSamples="+motionSamples+"; samplesConsistent="+samplesConsistent+"; reportedMotionChange="+reportedMotionChange+"; "+message;}
+  public String summary(){return "sent="+sent+"; acknowledged="+acknowledged+"; released="+released+"; readbackMatches="+readbackMatches+"; connectionHealthy="+connectionHealthy()+"; LED before="+beforeLed+" after="+afterLed+"; ackMs="+actionAckMs+"; absoluteModeAcknowledged="+absoluteModeAcknowledged+"; motionSamples="+motionSamples+"; samplesConsistent="+samplesConsistent+"; reportedMotionChange="+reportedMotionChange+"; "+message;}
  }
  static boolean zero(String v){try{return Double.parseDouble(v)==0;}catch(Exception e){return false;}}
  static boolean supported(Telemetry t){return "FlashForge Adventurer III Pro".equalsIgnoreCase(t.machine)&&"v2.0.9".equalsIgnoreCase(t.firmware)&&"150 × 150 × 150 mm".equals(t.volume);}
@@ -141,7 +146,7 @@ public final class Protocol {
     cb.event("REQUEST","~M601 S1","control session request");String grant=exchange(s,"~M601 S1");result.before.put("Session",grant);cb.event(controlGranted(grant)?"RESULT":"ERROR","~M601 S1",grant);acquired=controlGranted(grant);
     if(!acquired){result.message="Control session denied; operation not sent";return result;}
     readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);result.beforeLed=t.led;
-    if(XYTrialSequence.vertical(op)&&centerPlan!=null)cb.event("STATE","Z preflight geometry",XYTrialSequence.repeatZ(op)?ZRepeatPolicy.details(op,centerPlan.home,t,centerPlan.amount):ZTrialPolicy.details(op,centerPlan.home,t));
+    if(XYTrialSequence.vertical(op)&&!XYTrialSequence.homeJog(op)&&centerPlan!=null)cb.event("STATE","Z preflight geometry",XYTrialSequence.repeatZ(op)?ZRepeatPolicy.details(op,centerPlan.home,t,centerPlan.amount):ZTrialPolicy.details(op,centerPlan.home,t));
     if(t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)){result.message="Preflight blocked: exact supported model/firmware, READY state and zero heater targets required";cb.event("ERROR","control preflight",result.message);return result;}
     if(op.guidedTrial()){
      String trialAxis=XYTrialSequence.isPlanned(op)?XYTrialSequence.axis(op):op==Operation.Y_TRIAL?"Y":"X";
@@ -149,11 +154,29 @@ public final class Protocol {
      try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();result.message=trialAxis+" trial preflight interrupted";return result;}
      if(!permitted.getAsBoolean()){result.message=trialAxis+" trial authorization expired";return result;}
      readSuite(s,result.before,cb);Telemetry second=new Telemetry(result.before);
-     if(XYTrialSequence.vertical(op)&&centerPlan!=null)cb.event("STATE","Z second preflight geometry",XYTrialSequence.repeatZ(op)?ZRepeatPolicy.details(op,centerPlan.home,second,centerPlan.amount):ZTrialPolicy.details(op,centerPlan.home,second));
+     if(XYTrialSequence.vertical(op)&&!XYTrialSequence.homeJog(op)&&centerPlan!=null)cb.event("STATE","Z second preflight geometry",XYTrialSequence.repeatZ(op)?ZRepeatPolicy.details(op,centerPlan.home,second,centerPlan.amount):ZTrialPolicy.details(op,centerPlan.home,second));
      if(!(central?centerPlan.validFor(op,second,false):trialPosition(op,second,false))||!xTrialMatch(second,trialReference)){result.message=trialAxis+" trial blocked: second sample disagreed with prepared reference or unsafe status";cb.event("ERROR",trialAxis+" trial preflight",result.message+"; "+second.summary());return result;}
      double[] a=AxisMapping.position(t),b=AxisMapping.position(second);
      for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.03){result.message=trialAxis+" trial blocked: stationary readings unstable";cb.event("ERROR",trialAxis+" trial preflight",result.message);return result;}
      cb.event("STATE",trialAxis+" trial preflight","paired stationary samples match prepared central reference; zero targets; empty job; single validated "+command+" target only; physical travel not guaranteed");t=second;
+    }
+    if(op==Operation.PROFILE_HOME_ALL){
+     if(!HomeMotionPolicy.homingPreflight(t)){result.message="Homing requires idle/no-job evidence, valid XYZ and known switches";return result;}
+     try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();return result;}
+     if(!permitted.getAsBoolean())return result;
+     readSuite(s,result.before,cb);Telemetry second=new Telemetry(result.before);
+     if(!HomeMotionPolicy.homingPreflight(second)||!XYTrialSequence.stationary(t,second)){result.message="Home preflight changed; no homing sent";return result;}t=second;
+    }
+    if(XYTrialSequence.homeJog(op)){
+     if(!permitted.getAsBoolean())return result;
+     cb.event("REQUEST","~G90","explicit absolute-mode selection; no coordinate reset");
+     String mode=wire(s,"~G90",4000,2500);
+     result.absoluteModeAcknowledged=accepted(mode)&&mode.toUpperCase(Locale.ROOT).contains("CMD G90 RECEIVED");
+     cb.event(result.absoluteModeAcknowledged?"RESULT":"ERROR","~G90",mode);
+     if(!result.absoluteModeAcknowledged){result.message="Absolute mode not explicitly acknowledged; no movement sent. Export diagnostics.";return result;}
+     if(!permitted.getAsBoolean())return result;
+     readSuite(s,result.before,cb);Telemetry afterMode=new Telemetry(result.before);
+     if(!centerPlan.validFor(op,afterMode,false)||!XYTrialSequence.stationary(t,afterMode)){result.message="Position or status changed after mode selection; no movement sent";return result;}t=afterMode;
     }
     if(!permitted.getAsBoolean()){result.message="Authorization expired before operation";cb.event("ERROR","control preflight",result.message);return result;}
     cb.event("STATE","control preflight","model, firmware, READY and zero heater targets confirmed immediately before operation");

@@ -9,18 +9,19 @@ final class XYTrialSequence {
  static Protocol.Operation at(int stage){return stage>=0&&stage<STEPS.length?STEPS[stage]:null;}
  static boolean isStep(Protocol.Operation op){for(Protocol.Operation s:STEPS)if(s==op)return true;return false;}
  static Protocol.Operation fromKind(String kind){for(Protocol.Operation s:STEPS)if(s.name().equals(kind))return s;return null;}
- static boolean isJog(Protocol.Operation op){return op==Protocol.Operation.JOG_X_LEFT||op==Protocol.Operation.JOG_X_RIGHT||op==Protocol.Operation.JOG_Y_BACK||op==Protocol.Operation.JOG_Y_FRONT||legacyZ(op)||repeatZ(op);}
+ static boolean homeJog(Protocol.Operation op){return op!=null&&op.name().startsWith("HOME_JOG_");}
+ static boolean isJog(Protocol.Operation op){return homeJog(op)|| op==Protocol.Operation.JOG_X_LEFT||op==Protocol.Operation.JOG_X_RIGHT||op==Protocol.Operation.JOG_Y_BACK||op==Protocol.Operation.JOG_Y_FRONT||legacyZ(op)||repeatZ(op);}
  static boolean isPlanned(Protocol.Operation op){return isStep(op)||isJog(op);}
  static boolean legacyZ(Protocol.Operation op){return op==Protocol.Operation.JOG_Z_DOWN||op==Protocol.Operation.JOG_Z_UP;}
  static boolean repeatZ(Protocol.Operation op){return op==Protocol.Operation.JOG_Z_REPEAT_DOWN||op==Protocol.Operation.JOG_Z_REPEAT_UP;}
- static boolean vertical(Protocol.Operation op){return legacyZ(op)||repeatZ(op);}
+ static boolean vertical(Protocol.Operation op){return legacyZ(op)||repeatZ(op)||op==Protocol.Operation.HOME_JOG_Z_DOWN||op==Protocol.Operation.HOME_JOG_Z_UP;}
  static Protocol.Operation jogFromKind(String kind){for(Protocol.Operation op:Protocol.Operation.values())if(isJog(op)&&op.name().equals(kind))return op;return null;}
- static String axis(Protocol.Operation op){if(vertical(op))return "Z";return op==Protocol.Operation.XY_Y_BACK||op==Protocol.Operation.XY_Y_FRONT||op==Protocol.Operation.JOG_Y_BACK||op==Protocol.Operation.JOG_Y_FRONT?"Y":"X";}
+ static String axis(Protocol.Operation op){if(vertical(op))return "Z";return op==Protocol.Operation.XY_Y_BACK||op==Protocol.Operation.XY_Y_FRONT||op==Protocol.Operation.JOG_Y_BACK||op==Protocol.Operation.JOG_Y_FRONT||op==Protocol.Operation.HOME_JOG_Y_BACK||op==Protocol.Operation.HOME_JOG_Y_FRONT?"Y":"X";}
  static int axisIndex(Protocol.Operation op){return vertical(op)?2:axis(op).equals("Y")?1:0;}
- static boolean allowedAmount(Protocol.Operation op,double amount){return isStep(op)?amount==DELTA:legacyZ(op)?amount==5:repeatZ(op)?(amount==0.5||amount==1||amount==5):isJog(op)&&(amount==0.5||amount==1||amount==5||amount==10);}
+ static boolean allowedAmount(Protocol.Operation op,double amount){return isStep(op)?amount==DELTA:legacyZ(op)?amount==5:(repeatZ(op)||homeJog(op)&&vertical(op))?(amount==0.5||amount==1||amount==5):isJog(op)&&(amount==0.5||amount==1||amount==5||amount==10);}
  static double delta(Protocol.Operation op){return delta(op,DELTA);}
- static double delta(Protocol.Operation op,double amount){if(!allowedAmount(op,amount))throw new IllegalArgumentException("Invalid movement amount");return op==Protocol.Operation.XY_Y_BACK||op==Protocol.Operation.XY_X_LEFT||op==Protocol.Operation.JOG_Y_BACK||op==Protocol.Operation.JOG_X_LEFT||op==Protocol.Operation.JOG_Z_DOWN||op==Protocol.Operation.JOG_Z_REPEAT_DOWN?-amount:amount;}
- static String direction(Protocol.Operation op){switch(op){case XY_Y_BACK:case JOG_Y_BACK:return "toward back";case XY_Y_FRONT:case JOG_Y_FRONT:return "toward front";case XY_X_LEFT:case JOG_X_LEFT:return "left";case XY_X_RIGHT:case JOG_X_RIGHT:return "right";case JOG_Z_DOWN:case JOG_Z_REPEAT_DOWN:return "down";case JOG_Z_UP:case JOG_Z_REPEAT_UP:return "up";default:throw new IllegalArgumentException();}}
+ static double delta(Protocol.Operation op,double amount){if(!allowedAmount(op,amount))throw new IllegalArgumentException("Invalid movement amount");return op==Protocol.Operation.XY_Y_BACK||op==Protocol.Operation.XY_X_LEFT||op==Protocol.Operation.JOG_Y_BACK||op==Protocol.Operation.JOG_X_LEFT||op==Protocol.Operation.JOG_Z_DOWN||op==Protocol.Operation.JOG_Z_REPEAT_DOWN||op==Protocol.Operation.HOME_JOG_X_LEFT||op==Protocol.Operation.HOME_JOG_Y_BACK||op==Protocol.Operation.HOME_JOG_Z_DOWN?-amount:amount;}
+ static String direction(Protocol.Operation op){switch(op){case XY_Y_BACK:case HOME_JOG_Y_BACK:case JOG_Y_BACK:return "toward back";case XY_Y_FRONT:case HOME_JOG_Y_FRONT:case JOG_Y_FRONT:return "toward front";case XY_X_LEFT:case HOME_JOG_X_LEFT:case JOG_X_LEFT:return "left";case XY_X_RIGHT:case HOME_JOG_X_RIGHT:case JOG_X_RIGHT:return "right";case HOME_JOG_Z_DOWN:case JOG_Z_DOWN:case JOG_Z_REPEAT_DOWN:return "down";case HOME_JOG_Z_UP:case JOG_Z_UP:case JOG_Z_REPEAT_UP:return "up";default:throw new IllegalArgumentException();}}
  static String expectedObservation(Protocol.Operation op){return "Moved "+direction(op)+" about 1 cm; fully stopped";}
  static String jogObservation(Protocol.Operation op,double amount){return "Moved "+direction(op)+" about "+String.format(Locale.US,"%s",amount)+" mm; fully stopped";}
  static boolean idle(Telemetry t,boolean allowLocal){
@@ -95,6 +96,7 @@ final class XYTrialSequence {
   if(!isPlanned(op)||!allowedAmount(op,amount))return "Invalid movement selection.";
   if(home==null)return "Home reference required. Use touchscreen Home, then Set Home as Zero.";
   if(!idle(t,allowLocal))return "Requires supported idle READY printer; valid XYZ, empty job, both heater targets OFF.";
+  if(homeJog(op))return HomeMotionPolicy.whyBlocked(op,home,t,amount);
   if(!positionAllowed(op,home,t))return vertical(op)?"Park X, Y and Z physically near mid-travel using touchscreen; all home-relative axes must be 40–110 mm.":"Park X and Y physically near center (40–110 mm), and keep nozzle well above bed (home-relative Z 0–110 mm).";
   String endstopWhy=endstopBlock(t,vertical(op));if(!endstopWhy.isEmpty())return endstopWhy;
   double[] raw=AxisMapping.position(t);int i=axisIndex(op);double target=rounded(raw[i]+delta(op,amount));double[] dest=raw.clone();dest[i]=target;
@@ -107,7 +109,7 @@ final class XYTrialSequence {
  static final class Plan {
   final Protocol.Operation op;final HomeFrame home;final Telemetry prepared;final double target,amount;final String command;
   private Plan(Protocol.Operation op,HomeFrame home,Telemetry ref,double amount){
-   this.op=op;this.home=home;this.prepared=ref;this.amount=amount;target=rounded(AxisMapping.position(ref)[axisIndex(op)]+delta(op,amount));
+   this.op=op;this.home=home;this.prepared=ref;this.amount=amount;target=homeJog(op)?HomeMotionPolicy.target(op,home,ref,amount):rounded(AxisMapping.position(ref)[axisIndex(op)]+delta(op,amount));
    command=String.format(Locale.US,"~G1 %s%.3f F60",axis(op),target);
   }
   static Plan build(Protocol.Operation op,HomeFrame home,Telemetry ref){return build(op,home,ref,DELTA);}
@@ -120,14 +122,14 @@ final class XYTrialSequence {
    return (isJog(op)?stationary(t,prepared):Protocol.xTrialMatch(t,prepared))&&Math.abs(rounded(AxisMapping.position(t)[axisIndex(op)]+delta(op,amount))-target)<=(isJog(op)?0.03:0.15);
   }
   boolean sampleWithinRequest(Telemetry before,Telemetry sample){
-   if(!motionEndstops(op,sample)||!sample.currentFileKnown||!sample.currentFileEmpty)return false;
-   double[] p=AxisMapping.position(before),q=AxisMapping.position(sample);if(p==null||q==null||!positionAllowed(op,home,sample))return false;
+   if(!(homeJog(op)?HomeMotionPolicy.currentSafe(home,sample):motionEndstops(op,sample))||!sample.currentFileKnown||!sample.currentFileEmpty)return false;
+   double[] p=AxisMapping.position(before),q=AxisMapping.position(sample);if(p==null||q==null||!(homeJog(op)?HomeMotionPolicy.currentSafe(home,sample):positionAllowed(op,home,sample)))return false;
    int i=axisIndex(op);
    for(int j=0;j<3;j++)if(j!=i&&Math.abs(q[j]-p[j])>0.15)return false;
    return q[i]>=Math.min(p[i],target)-0.15&&q[i]<=Math.max(p[i],target)+0.15;
   }
   boolean expectedReadback(Telemetry after){
-   if(after==null||!after.complete||!idle(after,false)||!motionEndstops(op,after)||!positionAllowed(op,home,after))return false;
+   if(after==null||!after.complete||!idle(after,false)||!(homeJog(op)?HomeMotionPolicy.currentSafe(home,after):motionEndstops(op,after)&&positionAllowed(op,home,after)))return false;
    double[] p=AxisMapping.position(prepared),q=AxisMapping.position(after);if(p==null||q==null)return false;
    int i=axisIndex(op);double tolerance=isJog(op)?0.10:0.15;
    if(Math.abs(q[i]-target)>tolerance)return false;
