@@ -65,7 +65,7 @@ public final class Protocol {
   public final Map<String,String> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
   public boolean sent,acknowledged,released,readbackMatches,reportedMotionChange;
   public boolean absoluteModeAcknowledged;
-  public int motionSamples; public boolean samplesConsistent=true;
+  public int motionSamples; public boolean initialSwitchLagObserved,initialSwitchLagResolved; public boolean samplesConsistent=true;
   public long actionAckMs=-1;
   public String beforeLed="—",afterLed="—";
   // A stale firmware LED flag is NOT a communication failure.
@@ -73,7 +73,7 @@ public final class Protocol {
   public boolean readyForNextControl(){Telemetry t=new Telemetry(after);return connectionHealthy()&&supported(t)&&ready(t);}
 
   public String message="Not sent";
-  public String summary(){return "sent="+sent+"; acknowledged="+acknowledged+"; released="+released+"; readbackMatches="+readbackMatches+"; connectionHealthy="+connectionHealthy()+"; LED before="+beforeLed+" after="+afterLed+"; ackMs="+actionAckMs+"; absoluteModeAcknowledged="+absoluteModeAcknowledged+"; motionSamples="+motionSamples+"; samplesConsistent="+samplesConsistent+"; reportedMotionChange="+reportedMotionChange+"; "+message;}
+  public String summary(){return "sent="+sent+"; acknowledged="+acknowledged+"; released="+released+"; readbackMatches="+readbackMatches+"; connectionHealthy="+connectionHealthy()+"; LED before="+beforeLed+" after="+afterLed+"; ackMs="+actionAckMs+"; absoluteModeAcknowledged="+absoluteModeAcknowledged+"; motionSamples="+motionSamples+"; initialSwitchLagObserved="+initialSwitchLagObserved+"; initialSwitchLagResolved="+initialSwitchLagResolved+"; samplesConsistent="+samplesConsistent+"; reportedMotionChange="+reportedMotionChange+"; "+message;}
  }
  static boolean zero(String v){try{return Double.parseDouble(v)==0;}catch(Exception e){return false;}}
  static boolean supported(Telemetry t){return "FlashForge Adventurer III Pro".equalsIgnoreCase(t.machine)&&"v2.0.9".equalsIgnoreCase(t.firmware)&&"150 × 150 × 150 mm".equals(t.volume);}
@@ -193,7 +193,18 @@ public final class Protocol {
       if(!permitted.getAsBoolean())break;
       Map<String,String> sample=new LinkedHashMap<>();
       for(String q:new String[]{"~M119","~M114"}){cb.event("REQUEST",q,"motion observation sample "+(result.motionSamples+1));String v=exchange(s,q);sample.put(q,v);cb.event(accepted(v)?"RESULT":"ERROR",q,v);if(!accepted(v))throw new IOException("Motion sample incomplete");}
-      Telemetry d=new Telemetry(sample);cb.event("ENDSTOP_SAMPLE","endstop snapshot (motion observation)",EndstopReport.sample(d));result.motionSamples++;if(central&&!centerPlan.sampleWithinRequest(t,d)){result.samplesConsistent=false;cb.event("ERROR","motion sample mismatch",op.name()+"; "+motionSignature(d));}if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
+      Telemetry d=new Telemetry(sample);cb.event("ENDSTOP_SAMPLE","endstop snapshot (motion observation)",EndstopReport.sample(d));result.motionSamples++;
+      if(central){
+       boolean consistent=centerPlan.sampleWithinRequest(t,d);
+       if(result.motionSamples==1&&!consistent&&centerPlan.firstHomeSwitchLag(t,d,(System.nanoTime()-sampleStart)/1_000_000L)){
+        result.initialSwitchLagObserved=true;result.samplesConsistent=false;
+        cb.event("WARNING","initial non-atomic switch/position pair",op.name()+"; awaiting immediate next sample; "+motionSignature(d));
+       }else if(result.motionSamples==2&&result.initialSwitchLagObserved){
+        result.initialSwitchLagResolved=consistent&&Protocol.axisEndstopClear(d,XYTrialSequence.axis(op));
+        result.samplesConsistent=result.initialSwitchLagResolved;
+        cb.event(result.initialSwitchLagResolved?"RESULT":"ERROR","initial switch lag resolution",op.name()+"; "+motionSignature(d));
+       }else if(!consistent){result.samplesConsistent=false;cb.event("ERROR","motion sample mismatch",op.name()+"; "+motionSignature(d));}
+      }if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
       cb.event("RESULT",op.guidedTrial()?(XYTrialSequence.isPlanned(op)?op.name()+" sample":op==Operation.Y_TRIAL?"Y trial sample":"X trial sample"):"home sample","elapsedMs="+((System.nanoTime()-sampleStart)/1_000_000L)+"; "+motionSignature(d)+"; changed="+result.reportedMotionChange);
      }
     }

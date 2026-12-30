@@ -18,7 +18,7 @@ final class XYTrialSequence {
  static Protocol.Operation jogFromKind(String kind){for(Protocol.Operation op:Protocol.Operation.values())if(isJog(op)&&op.name().equals(kind))return op;return null;}
  static String axis(Protocol.Operation op){if(vertical(op))return "Z";return op==Protocol.Operation.XY_Y_BACK||op==Protocol.Operation.XY_Y_FRONT||op==Protocol.Operation.JOG_Y_BACK||op==Protocol.Operation.JOG_Y_FRONT||op==Protocol.Operation.HOME_JOG_Y_BACK||op==Protocol.Operation.HOME_JOG_Y_FRONT?"Y":"X";}
  static int axisIndex(Protocol.Operation op){return vertical(op)?2:axis(op).equals("Y")?1:0;}
- static boolean allowedAmount(Protocol.Operation op,double amount){return isStep(op)?amount==DELTA:legacyZ(op)?amount==5:(repeatZ(op)||homeJog(op)&&vertical(op))?(amount==0.5||amount==1||amount==5):isJog(op)&&(amount==0.5||amount==1||amount==5||amount==10);}
+ static boolean allowedAmount(Protocol.Operation op,double amount){return homeJog(op)?Double.isFinite(amount)&&amount>=0.5&&amount<=(vertical(op)?5:10):isStep(op)?amount==DELTA:legacyZ(op)?amount==5:repeatZ(op)?(amount==0.5||amount==1||amount==5):isJog(op)&&(amount==0.5||amount==1||amount==5||amount==10);}
  static double delta(Protocol.Operation op){return delta(op,DELTA);}
  static double delta(Protocol.Operation op,double amount){if(!allowedAmount(op,amount))throw new IllegalArgumentException("Invalid movement amount");return op==Protocol.Operation.XY_Y_BACK||op==Protocol.Operation.XY_X_LEFT||op==Protocol.Operation.JOG_Y_BACK||op==Protocol.Operation.JOG_X_LEFT||op==Protocol.Operation.JOG_Z_DOWN||op==Protocol.Operation.JOG_Z_REPEAT_DOWN||op==Protocol.Operation.HOME_JOG_X_LEFT||op==Protocol.Operation.HOME_JOG_Y_BACK||op==Protocol.Operation.HOME_JOG_Z_DOWN?-amount:amount;}
  static String direction(Protocol.Operation op){switch(op){case XY_Y_BACK:case HOME_JOG_Y_BACK:case JOG_Y_BACK:return "toward back";case XY_Y_FRONT:case HOME_JOG_Y_FRONT:case JOG_Y_FRONT:return "toward front";case XY_X_LEFT:case HOME_JOG_X_LEFT:case JOG_X_LEFT:return "left";case XY_X_RIGHT:case HOME_JOG_X_RIGHT:case JOG_X_RIGHT:return "right";case HOME_JOG_Z_DOWN:case JOG_Z_DOWN:case JOG_Z_REPEAT_DOWN:return "down";case HOME_JOG_Z_UP:case JOG_Z_UP:case JOG_Z_REPEAT_UP:return "up";default:throw new IllegalArgumentException();}}
@@ -127,6 +127,22 @@ final class XYTrialSequence {
    int i=axisIndex(op);
    for(int j=0;j<3;j++)if(j!=i&&Math.abs(q[j]-p[j])>0.15)return false;
    return q[i]>=Math.min(p[i],target)-0.15&&q[i]<=Math.max(p[i],target)+0.15;
+  }
+  /** Only the first, non-atomic M119/M114 pair can show the old selected Home
+   * switch with the new target position. Never excuse a later, unrelated,
+   * unknown, moving-toward-Home, out-of-path or job-active discrepancy. */
+  boolean firstHomeSwitchLag(Telemetry before,Telemetry sample,long elapsedMs){
+   if(!homeJog(op)||elapsedMs>250||elapsedMs<0||!HomeMotionPolicy.currentSafe(home,before)||!HomeMotionPolicy.knownFlags(sample)||!sample.currentFileKnown||!sample.currentFileEmpty)return false;
+   if(!"READY".equals(sample.state)||!"READY".equals(sample.moveMode))return false;
+   int i=axisIndex(op);String[] axes={"X","Y","Z"};
+   double[] p=home.relative(before),q=home.relative(sample),old=AxisMapping.position(before),now=AxisMapping.position(sample);
+   if(p==null||q==null||old==null||now==null||p[i]>HomeMotionPolicy.SWITCH_ZONE||q[i]<=HomeMotionPolicy.SWITCH_ZONE||!Protocol.axisEndstopActive(before,axes[i])||!Protocol.axisEndstopActive(sample,axes[i]))return false;
+   if((i==1?delta(op,amount):-delta(op,amount))<=0||Math.abs(now[i]-target)>0.10)return false;
+   for(int j=0;j<3;j++){
+    if(q[j]<-HomeMotionPolicy.EPS||q[j]>HomeMotionPolicy.LIMIT+HomeMotionPolicy.EPS)return false;
+    if(j!=i&&(Math.abs(now[j]-old[j])>0.10||Protocol.axisEndstopValue(before,axes[j])!=Protocol.axisEndstopValue(sample,axes[j])||Protocol.axisEndstopActive(sample,axes[j])&&q[j]>HomeMotionPolicy.SWITCH_ZONE))return false;
+   }
+   return true;
   }
   boolean expectedReadback(Telemetry after){
    if(after==null||!after.complete||!idle(after,false)||!(homeJog(op)?HomeMotionPolicy.currentSafe(home,after):motionEndstops(op,after)&&positionAllowed(op,home,after)))return false;
