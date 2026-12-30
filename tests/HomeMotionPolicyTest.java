@@ -41,7 +41,7 @@ public class HomeMotionPolicyTest {
    for(int which=0;which<5;which++){final int n=which;runs.add(pool.submit(()->{try{
     ControlTest.Scenario sc=new ControlTest.Scenario();sc.xyz="X:79.9981 Y:-74.9949 Z:152.801";sc.endstopText=ALL;sc.releaseMovedSwitch=true;
     if(n==3||n==4){if(n==4)sc.file="job.gx";Protocol.ControlResult r=sc.run(Protocol.Operation.PROFILE_HOME_ALL,()->true);
-     check(n==3?r.sent&&r.acknowledged&&r.released&&r.motionSamples==4&&Collections.frequency(sc.commands,"~G28")==1:!r.sent&&!sc.mutating(),"home preflight "+n);return;}
+     check(n==3?r.sent&&r.acknowledged&&r.released&&r.motionSamples==4&&Collections.frequency(sc.commands,"~G28 X Y Z")==1:!r.sent&&!sc.mutating(),"home preflight "+n);return;}
     sc.modeAck=n!=1;sc.shiftAfterMode=n==2;
     Protocol.ControlResult r=sc.run(plan.op,()->true,plan);
     if(n==0){check(r.sent&&r.absoluteModeAcknowledged&&r.acknowledged&&r.released&&r.samplesConsistent&&r.readbackMatches,"mode then inward move");check(sc.commands.get(11).equals("~G90")&&sc.commands.get(17).equals(plan.command)&&Collections.frequency(sc.commands,plan.command)==1,"order and no replay");}

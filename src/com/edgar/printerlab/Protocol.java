@@ -41,7 +41,7 @@ public final class Protocol {
  public enum Operation {
   LIGHT_ON("~M146 r255 g255 b255 F0","Light on",false),
   LIGHT_OFF("~M146 r0 g0 b0 F0","Light off",false),
-  PROFILE_HOME_ALL("~G28","Home all axes & capture",true),
+  PROFILE_HOME_ALL("~G28 X Y Z","Home all axes & capture",true),
   HOME_ALL("~G28","Home all axes",true),
   HOME_XY("~G28 X Y","Home X and Y",true),
   X_TRIAL("~G1 X20 F60","One-shot X-right movement trial",true),
@@ -187,7 +187,7 @@ public final class Protocol {
     if(!result.acknowledged){result.message="Operation delivery uncertain; do not repeat automatically";return result;}
     // Collect a bounded series of read-only status samples, not additional movement commands.
     if(op.motion){long sampleStart=System.nanoTime();String original=motionSignature(t);
-     for(int delay:op.guidedTrial()?new int[]{0,1000,2000,3000,4000,5000}:new int[]{0,600,1400,2400}){
+     for(int delay:op.guidedTrial()?new int[]{0,1000,2000,3000,4000,5000}:op==Operation.PROFILE_HOME_ALL?new int[]{0,1000,4000,7000}:new int[]{0,600,1400,2400}){
       if(!permitted.getAsBoolean())break;
       try{if(delay>0)Thread.sleep(delay);}catch(InterruptedException e){Thread.currentThread().interrupt();break;}
       if(!permitted.getAsBoolean())break;
