@@ -30,15 +30,14 @@ public class JogTest {
   check(XYTrialSequence.Plan.build(ops[0],home,endstop("X:0 Y:0 Z:152.801","X-max:0 Y-max:1 Z-max:1"),5)==null,"other horizontal endstop");
   check(XYTrialSequence.Plan.build(Protocol.Operation.JOG_Z_DOWN,home,central,5)==null,"top Z home blocked");
   check(XYTrialSequence.Plan.build(Protocol.Operation.JOG_Z_DOWN,home,f("X:0 Y:0 Z:75"),5)==null,"Z raw fallback blocks unre-based");
-  Telemetry h=endstop("X:79.998 Y:-74.995 Z:75","X-max:1 Y-max:1 Z-max:1");
-  XYTrialSequence.HomeFrame zHome=XYTrialSequence.HomeFrame.capture(h,h);
-  Telemetry zCenter=f("X:0 Y:0 Z:0"),zDown=f("X:0 Y:0 Z:-5");
+  XYTrialSequence.HomeFrame zHome=home;
+  Telemetry zCenter=f("X:4.998 Y:0.005 Z:54.801"),zDown=f("X:4.998 Y:0.005 Z:49.801");
   XYTrialSequence.Plan down=XYTrialSequence.Plan.build(Protocol.Operation.JOG_Z_DOWN,zHome,zCenter,5),up=XYTrialSequence.Plan.build(Protocol.Operation.JOG_Z_UP,zHome,zDown,5);
-  check(down!=null&&up!=null&&down.command.equals("~G1 Z-5.000 F60")&&up.command.equals("~G1 Z0.000 F60"),"bounded vertical commands");
+  check(down!=null&&up!=null&&down.command.equals("~G1 Z49.801 F60")&&up.command.equals("~G1 Z54.801 F60"),"bounded vertical commands");
   check(down.expectedReadback(zDown)&&up.expectedReadback(zCenter),"vertical expected stops");
   check(XYTrialSequence.Plan.build(Protocol.Operation.JOG_Z_DOWN,zHome,zCenter,10)==null,"only five mm Z");
-  check(XYTrialSequence.Plan.build(Protocol.Operation.JOG_Z_DOWN,zHome,endstop("X:0 Y:0 Z:0","X-max:0 Y-max:0 Z-max:1"),5)==null,"Z limit active");
-  check(!down.sampleWithinRequest(zCenter,endstop("X:0 Y:0 Z:-5","X-max:0 Y-max:0 Z-max:1")),"late Z limit blocks recovery");
+  check(XYTrialSequence.Plan.build(Protocol.Operation.JOG_Z_DOWN,zHome,endstop("X:4.998 Y:0.005 Z:54.801","X-max:0 Y-max:0 Z-max:1"),5)==null,"Z limit active");
+  check(!down.sampleWithinRequest(zCenter,endstop("X:4.998 Y:0.005 Z:49.801","X-max:0 Y-max:0 Z-max:1")),"late Z limit blocks recovery");
   check(!Protocol.control("127.0.0.1",1,ops[0],central,null,()->true,(k,c,m)->{}).sent,"no typed plan, no socket mutation");
   List<XYTrialSequence.Plan> plans=new ArrayList<>();
   plans.add(XYTrialSequence.Plan.build(ops[0],home,central,0.5));plans.add(XYTrialSequence.Plan.build(ops[1],home,central,1));
@@ -64,7 +63,7 @@ public class JogTest {
    tests.add(pool.submit(()->{try{
     ControlTest.Scenario sc=new ControlTest.Scenario();sc.xyz=coords(AxisMapping.position(zCenter));sc.endstopText=CLEAR;sc.failAction=true;
     Protocol.ControlResult r=sc.run(down.op,()->true,down);check(r.sent&&!r.acknowledged&&Collections.frequency(sc.commands,down.command)==1,"uncertain command never replayed");
-    sc=new ControlTest.Scenario();sc.xyz=coords(AxisMapping.position(zCenter));sc.endstopText=CLEAR;sc.xyz="X:0.06 Y:0 Z:0";r=sc.run(down.op,()->true,down);check(!r.sent&&!sc.mutating(),"changed capture blocks move");
+    sc=new ControlTest.Scenario();sc.xyz=coords(AxisMapping.position(zCenter));sc.endstopText=CLEAR;sc.xyz="X:5.058 Y:0.005 Z:54.801";r=sc.run(down.op,()->true,down);check(!r.sent&&!sc.mutating(),"changed capture blocks move");
    }catch(Exception e){throw new RuntimeException(e);}}));
    for(Future<?> test:tests)test.get();
   }finally{pool.shutdownNow();}

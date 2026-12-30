@@ -97,6 +97,7 @@ final class XYTrialSequence {
   String endstopWhy=endstopBlock(t,vertical(op));if(!endstopWhy.isEmpty())return endstopWhy;
   double[] raw=AxisMapping.position(t);int i=axisIndex(op);double target=rounded(raw[i]+delta(op,amount));double[] dest=raw.clone();dest[i]=target;
   if(!positionAllowed(op,home.relative(dest)))return "Requested move would leave the central band. Reposition safely using touchscreen.";
+  if(vertical(op))return ZTrialPolicy.whyBlocked(op,home,t,amount);
   if(!Double.isFinite(target)||Math.abs(target)>RAW_TARGET_MAX)return "Raw target "+String.format(Locale.US,"%.3f",target)+" exceeds conservative ±25 mm fallback. See center-rebase instructions; do not force.";
   return "";
  }
