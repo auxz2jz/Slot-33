@@ -20,7 +20,7 @@ public class XYTrialSequenceTest {
   XYTrialSequence.HomeFrame home=XYTrialSequence.HomeFrame.capture(homed,homed);
   check(home!=null&&Arrays.equals(home.relative(homed),new double[]{0,0,0}),"nonzero physical home defines zero");
   check(XYTrialSequence.HomeFrame.capture(homed,f("X:0 Y:0 Z:0"))==null,"unstable home refused");
-  check(XYTrialSequence.HomeFrame.capture(f("X:78.314 Y:-74.995 Z:152.801"),f("X:78.314 Y:-74.995 Z:152.801"))==null,"require all home endstops active");
+  XYTrialSequence.HomeFrame warning=XYTrialSequence.HomeFrame.capture(f("X:78.314 Y:-74.995 Z:152.801"),f("X:78.314 Y:-74.995 Z:152.801"));check(warning!=null&&!warning.allHomeFlagsActive,"known clear horizontal flags warning; physical Home confirmation still required");
   check(XYTrialSequence.HomeFrame.capture(homed,frame("X:78.314 Y:-74.995 Z:152.801",CLEAR,"PAUSED","0","","0/100"))==null,"home requires READY");
   String[] start={"X:3.314 Y:0.005 Z:152.801","X:3.314 Y:-9.995 Z:152.801","X:-6.686 Y:-9.995 Z:152.801","X:3.314 Y:-9.995 Z:152.801"};
   String[] end={"X:3.314 Y:-9.995 Z:152.801","X:-6.686 Y:-9.995 Z:152.801","X:3.314 Y:-9.995 Z:152.801","X:3.314 Y:0.005 Z:152.801"};

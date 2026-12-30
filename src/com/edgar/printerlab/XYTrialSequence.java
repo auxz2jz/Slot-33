@@ -33,13 +33,25 @@ final class XYTrialSequence {
  static boolean homeEndstops(Telemetry t){return Protocol.axisEndstopActive(t,"X")&&Protocol.axisEndstopActive(t,"Y")&&Protocol.axisEndstopActive(t,"Z");}
  static boolean horizontalClear(Telemetry t){return Protocol.axisEndstopClear(t,"X")&&Protocol.axisEndstopClear(t,"Y");}
  static boolean center(double n){return Double.isFinite(n)&&n>=CENTER_MIN&&n<=CENTER_MAX;}
- /** Created only after two healthy read-only snapshots and operator's physical home confirmation. Never sent to firmware. */
+ /** A software reference, accepted only with physical Home confirmation and a complete stationary idle pair.
+  * X/Y flags at actual Home were observed to alternate 0/1 at identical positions on this hardware.
+  * Known clear X/Y is therefore a warning at read-only capture, NOT a motion permission.
+  * Motion still requires physically verified center, position envelope and unambiguous clear flags. */
+ static String homeCaptureBlock(Telemetry a,Telemetry b){
+  if(a==null||b==null||!a.complete||!b.complete)return "Read-only reply/release incomplete. Reconnect at physical Home.";
+  if(!idle(a,false)||!idle(b,false))return "Printer must be idle READY, both heater targets OFF, empty job and valid XYZ; exit touchscreen Move.";
+  if(!stationary(a,b))return "XYZ changed between samples. Remain physically at Home until capture finishes.";
+  for(String axis:new String[]{"X","Y","Z"})if(Protocol.axisEndstopValue(a,axis)<0||Protocol.axisEndstopValue(b,axis)<0)return "Home "+axis+" endstop reading missing, invalid or duplicated; inspect/retry at physical Home.";
+  if(!Protocol.axisEndstopActive(a,"Z")||!Protocol.axisEndstopActive(b,"Z"))return "Z home switch not reported active in both samples. Verify head is fully up; recapture.";
+  return "";
+ }
  static final class HomeFrame {
   private final double[] home;
-  private HomeFrame(double[] h){home=h.clone();}
+  final boolean allHomeFlagsActive;
+  private HomeFrame(double[] h,boolean allActive){home=h.clone();allHomeFlagsActive=allActive;}
   static HomeFrame capture(Telemetry a,Telemetry b){
-   if(!idle(a,false)||!idle(b,false)||!a.complete||!b.complete||!stationary(a,b)||!homeEndstops(a)||!homeEndstops(b))return null;
-   return new HomeFrame(AxisMapping.position(b));
+   if(!homeCaptureBlock(a,b).isEmpty())return null;
+   return new HomeFrame(AxisMapping.position(b),homeEndstops(a)&&homeEndstops(b));
   }
   double[] raw(){return home.clone();}
   double[] relative(Telemetry t){
@@ -48,7 +60,29 @@ final class XYTrialSequence {
   private double[] relative(double[] p){return new double[]{home[0]-p[0],p[1]-home[1],home[2]-p[2]};}
   String rawText(){return AxisMapping.format(home);}
   String display(Telemetry t){return AxisMapping.format(relative(t));}
+  String centerRawHint(){return String.format(Locale.US,"X %.1f  Y %.1f mm (approximate raw touchscreen readings)",home[0]-75,home[1]+75);}
   boolean nearCenter(Telemetry t){double[] p=relative(t);return p!=null&&center(p[0])&&center(p[1]);}
+ }
+ static String endstopBlock(Telemetry t,boolean includeZ){
+  for(String a:includeZ?new String[]{"X","Y","Z"}:new String[]{"X","Y"}){
+   int flag=Protocol.axisEndstopValue(t,a);
+   if(flag<0)return a+" endstop reading missing, invalid or duplicated. Refresh; do not override.";
+   if(flag==1)return a+" endstop ACTIVE. If at Home, use the touchscreen to move physically toward center; if already central, inspect and refresh.";
+  }
+  return "";
+ }
+ /** Complete idle/no-job evidence is distinct from instantaneous position validity. A transient M114 sentinel during local Move must not erase the stored Home. */
+ static boolean homeSessionSafe(Telemetry t){
+  return t!=null&&t.complete&&Protocol.supported(t)&&ControlPolicy.monitorSnapshot(t,true)&&t.idleByteCounter&&t.currentFileKnown&&t.currentFileEmpty;
+ }
+ static String centerCaptureBlock(HomeFrame h,Telemetry a,Telemetry b){
+  if(h==null)return "Home not saved. Physically home and capture first.";
+  if(!homeSessionSafe(a)||!homeSessionSafe(b))return "Incomplete or unsafe idle/no-job evidence. Inspect and recapture Home.";
+  if(!Protocol.ready(a)||!Protocol.ready(b))return "Printer still in touchscreen Move (PAUSED). Exit to its main menu; wait for READY, then verify center again.";
+  if(AxisMapping.position(a)==null||AxisMapping.position(b)==null)return "XYZ unavailable; stop and refresh. Saved Home retained.";
+  if(!stationary(a,b))return "XYZ changed between samples. Wait until all movement has stopped; verify again.";
+  if(!positionAllowed(Protocol.Operation.JOG_X_LEFT,h,a)||!positionAllowed(Protocol.Operation.JOG_X_LEFT,h,b))return "Not at the central X/Y band (40–110 mm from Home) or nozzle outside high/mid-height range. Use touchscreen to park safely, then verify again.";
+  String flags=endstopBlock(a,false);if(flags.isEmpty())flags=endstopBlock(b,false);return flags;
  }
  static double rounded(double d){return Math.round(d*1000.0)/1000.0;}
  static String whyBlocked(Protocol.Operation op,HomeFrame home,Telemetry t,boolean allowLocal){return whyBlocked(op,home,t,allowLocal,DELTA);}
@@ -59,8 +93,8 @@ final class XYTrialSequence {
   if(!isPlanned(op)||!allowedAmount(op,amount))return "Invalid movement selection.";
   if(home==null)return "Home reference required. Use touchscreen Home, then Set Home as Zero.";
   if(!idle(t,allowLocal))return "Requires supported idle READY printer; valid XYZ, empty job, both heater targets OFF.";
-  if(!motionEndstops(op,t))return "Relevant endstop active or unknown. Stop and inspect; do not override.";
   if(!positionAllowed(op,home,t))return vertical(op)?"Park X, Y and Z physically near mid-travel using touchscreen; all home-relative axes must be 40–110 mm.":"Park X and Y physically near center (40–110 mm), and keep nozzle well above bed (home-relative Z 0–110 mm).";
+  String endstopWhy=endstopBlock(t,vertical(op));if(!endstopWhy.isEmpty())return endstopWhy;
   double[] raw=AxisMapping.position(t);int i=axisIndex(op);double target=rounded(raw[i]+delta(op,amount));double[] dest=raw.clone();dest[i]=target;
   if(!positionAllowed(op,home.relative(dest)))return "Requested move would leave the central band. Reposition safely using touchscreen.";
   if(!Double.isFinite(target)||Math.abs(target)>RAW_TARGET_MAX)return "Raw target "+String.format(Locale.US,"%.3f",target)+" exceeds conservative ±25 mm fallback. See center-rebase instructions; do not force.";

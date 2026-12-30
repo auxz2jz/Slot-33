@@ -91,12 +91,14 @@ public final class Protocol {
  }
  // A central numerical window is only a trial filter, not a machine limit.
  // Y10 is a 6–14 mm positive request if absolute, 10 mm if relative.
- static boolean axisEndstopClear(Telemetry t,String axis){return axisEndstop(t,axis,"0");}
- static boolean axisEndstopActive(Telemetry t,String axis){return axisEndstop(t,axis,"1");}
- private static boolean axisEndstop(Telemetry t,String axis,String expected){
-  if(t==null||t.endstops==null)return false;
-  java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)\\b"+axis+"-max\\s*:\\s*(\\d+)\\b").matcher(t.endstops);
-  return m.find()&&expected.equals(m.group(1))&&!m.find();
+ static boolean axisEndstopClear(Telemetry t,String axis){return axisEndstopValue(t,axis)==0;}
+ static boolean axisEndstopActive(Telemetry t,String axis){return axisEndstopValue(t,axis)==1;}
+ // -1 = missing, invalid or duplicate reading; never treated as clear.
+ static int axisEndstopValue(Telemetry t,String axis){
+  if(t==null||t.endstops==null||!("X".equals(axis)||"Y".equals(axis)||"Z".equals(axis)))return -1;
+  java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)\\b"+axis+"-max\\s*:\\s*([^\\s]+)").matcher(t.endstops);
+  if(!m.find())return -1;String value=m.group(1);if(m.find())return -1;
+  return "0".equals(value)?0:"1".equals(value)?1:-1;
  }
  static boolean yEndstopClear(Telemetry t){return axisEndstopClear(t,"Y");}
  static boolean yTrialPosition(Telemetry t,boolean allowLocal){
