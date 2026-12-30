@@ -51,7 +51,8 @@ public final class Protocol {
   XY_Y_FRONT("","Y forward — plate toward front",true),
   JOG_X_LEFT("","X left",true), JOG_X_RIGHT("","X right",true),
   JOG_Y_BACK("","Y backward",true), JOG_Y_FRONT("","Y forward",true),
-  JOG_Z_DOWN("","Z down — first vertical trial",true), JOG_Z_UP("","Z up — return vertical trial",true);
+  JOG_Z_DOWN("","Z down — first vertical trial",true), JOG_Z_UP("","Z up — return vertical trial",true),
+  JOG_Z_REPEAT_DOWN("","Z down",true), JOG_Z_REPEAT_UP("","Z up",true);
   final String command;public final String title;public final boolean motion;
   Operation(String c,String t,boolean m){command=c;title=t;motion=m;}
   boolean guidedTrial(){return this==X_TRIAL||this==Y_TRIAL||XYTrialSequence.isPlanned(this);}
@@ -140,7 +141,7 @@ public final class Protocol {
     cb.event("REQUEST","~M601 S1","control session request");String grant=exchange(s,"~M601 S1");result.before.put("Session",grant);cb.event(controlGranted(grant)?"RESULT":"ERROR","~M601 S1",grant);acquired=controlGranted(grant);
     if(!acquired){result.message="Control session denied; operation not sent";return result;}
     readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);result.beforeLed=t.led;
-    if(XYTrialSequence.vertical(op)&&centerPlan!=null)cb.event("STATE","Z preflight geometry",ZTrialPolicy.details(op,centerPlan.home,t));
+    if(XYTrialSequence.vertical(op)&&centerPlan!=null)cb.event("STATE","Z preflight geometry",XYTrialSequence.repeatZ(op)?ZRepeatPolicy.details(op,centerPlan.home,t,centerPlan.amount):ZTrialPolicy.details(op,centerPlan.home,t));
     if(t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)){result.message="Preflight blocked: exact supported model/firmware, READY state and zero heater targets required";cb.event("ERROR","control preflight",result.message);return result;}
     if(op.guidedTrial()){
      String trialAxis=XYTrialSequence.isPlanned(op)?XYTrialSequence.axis(op):op==Operation.Y_TRIAL?"Y":"X";
@@ -148,7 +149,7 @@ public final class Protocol {
      try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();result.message=trialAxis+" trial preflight interrupted";return result;}
      if(!permitted.getAsBoolean()){result.message=trialAxis+" trial authorization expired";return result;}
      readSuite(s,result.before,cb);Telemetry second=new Telemetry(result.before);
-     if(XYTrialSequence.vertical(op)&&centerPlan!=null)cb.event("STATE","Z second preflight geometry",ZTrialPolicy.details(op,centerPlan.home,second));
+     if(XYTrialSequence.vertical(op)&&centerPlan!=null)cb.event("STATE","Z second preflight geometry",XYTrialSequence.repeatZ(op)?ZRepeatPolicy.details(op,centerPlan.home,second,centerPlan.amount):ZTrialPolicy.details(op,centerPlan.home,second));
      if(!(central?centerPlan.validFor(op,second,false):trialPosition(op,second,false))||!xTrialMatch(second,trialReference)){result.message=trialAxis+" trial blocked: second sample disagreed with prepared reference or unsafe status";cb.event("ERROR",trialAxis+" trial preflight",result.message+"; "+second.summary());return result;}
      double[] a=AxisMapping.position(t),b=AxisMapping.position(second);
      for(double d:AxisMapping.delta(a,b))if(Math.abs(d)>0.03){result.message=trialAxis+" trial blocked: stationary readings unstable";cb.event("ERROR",trialAxis+" trial preflight",result.message);return result;}

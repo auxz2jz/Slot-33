@@ -12,7 +12,7 @@ final class ZTrialPolicy {
  static long upClearance(double word){return (long)Math.ceil(word+40);}
  static String fmt(double v){return String.format(Locale.US,"%.3f",v);}
  static String whyBlocked(Protocol.Operation op,XYTrialSequence.HomeFrame h,Telemetry t,double amount){
-  if(!XYTrialSequence.vertical(op)||amount!=5)return "Only the two supervised 5 mm Z tests are supported.";
+  if(!XYTrialSequence.legacyZ(op)||amount!=5)return "Only the two supervised 5 mm Z tests are supported.";
   if(!knownHome(h))return "Z test requires the observed stock homed frame (raw Z 152.801 ±1 mm); recapture physical Home. No coordinate reset.";
   double[] p=AxisMapping.position(t),n=h.relative(t);
   if(p==null||n==null)return "Z position unknown.";
