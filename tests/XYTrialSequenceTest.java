@@ -20,6 +20,7 @@ public class XYTrialSequenceTest {
   XYTrialSequence.HomeFrame home=XYTrialSequence.HomeFrame.capture(homed,homed);
   check(home!=null&&Arrays.equals(home.relative(homed),new double[]{0,0,0}),"nonzero physical home defines zero");
   check(XYTrialSequence.HomeFrame.capture(homed,f("X:0 Y:0 Z:0"))==null,"unstable home refused");
+  check(XYTrialSequence.HomeFrame.capture(f("X:78.314 Y:-74.995 Z:152.801"),f("X:78.314 Y:-74.995 Z:152.801"))==null,"require all home endstops active");
   check(XYTrialSequence.HomeFrame.capture(homed,frame("X:78.314 Y:-74.995 Z:152.801",CLEAR,"PAUSED","0","","0/100"))==null,"home requires READY");
   String[] start={"X:3.314 Y:0.005 Z:152.801","X:3.314 Y:-9.995 Z:152.801","X:-6.686 Y:-9.995 Z:152.801","X:3.314 Y:-9.995 Z:152.801"};
   String[] end={"X:3.314 Y:-9.995 Z:152.801","X:-6.686 Y:-9.995 Z:152.801","X:3.314 Y:-9.995 Z:152.801","X:3.314 Y:0.005 Z:152.801"};
@@ -27,7 +28,7 @@ public class XYTrialSequenceTest {
   check(home.nearCenter(f(start[0]))&&Math.abs(home.relative(f(start[0]))[0]-75)<0.0001&&Math.abs(home.relative(f(start[0]))[1]-75)<0.0001,"center relative to arbitrary raw home");
   check(XYTrialSequence.Plan.build(XYTrialSequence.at(0),home,f("X:3.314 Y:-63.2677 Z:152.801"))==null,"near back physical edge refused");
   check(XYTrialSequence.Plan.build(XYTrialSequence.at(0),home,f("X:3.314 Y:-29.995 Z:152.801"))==null,"destination outside central band refused");
-  XYTrialSequence.HomeFrame zero=XYTrialSequence.HomeFrame.capture(f("X:0 Y:0 Z:0"),f("X:0 Y:0 Z:0"));
+  XYTrialSequence.HomeFrame zero=XYTrialSequence.HomeFrame.capture(frame("X:0 Y:0 Z:0","X-max:1 Y-max:1 Z-max:1","READY","0","","0/100"),frame("X:0 Y:0 Z:0","X-max:1 Y-max:1 Z-max:1","READY","0","","0/100"));
   check(XYTrialSequence.Plan.build(XYTrialSequence.at(0),zero,f("X:-75 Y:75 Z:0"))==null,"unsafe relative fallback token refused");
   Protocol.ControlResult missing=Protocol.control("127.0.0.1",1,XYTrialSequence.at(0),f(start[0]),null,()->true,(k,c,m)->{});
   check(!missing.sent,"no plan means no motion");

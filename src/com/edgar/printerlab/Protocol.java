@@ -48,10 +48,13 @@ public final class Protocol {
   XY_Y_BACK("","Y backward — plate toward rear",true),
   XY_X_LEFT("","X left — printhead left",true),
   XY_X_RIGHT("","X right — printhead right",true),
-  XY_Y_FRONT("","Y forward — plate toward front",true);
+  XY_Y_FRONT("","Y forward — plate toward front",true),
+  JOG_X_LEFT("","X left",true), JOG_X_RIGHT("","X right",true),
+  JOG_Y_BACK("","Y backward",true), JOG_Y_FRONT("","Y forward",true),
+  JOG_Z_DOWN("","Z down — first vertical trial",true), JOG_Z_UP("","Z up — return vertical trial",true);
   final String command;public final String title;public final boolean motion;
   Operation(String c,String t,boolean m){command=c;title=t;motion=m;}
-  boolean guidedTrial(){return this==X_TRIAL||this==Y_TRIAL||XYTrialSequence.isStep(this);}
+  boolean guidedTrial(){return this==X_TRIAL||this==Y_TRIAL||XYTrialSequence.isPlanned(this);}
  }
  public static final class ControlResult {
   public final Map<String,String> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
@@ -88,10 +91,12 @@ public final class Protocol {
  }
  // A central numerical window is only a trial filter, not a machine limit.
  // Y10 is a 6–14 mm positive request if absolute, 10 mm if relative.
- static boolean axisEndstopClear(Telemetry t,String axis){
+ static boolean axisEndstopClear(Telemetry t,String axis){return axisEndstop(t,axis,"0");}
+ static boolean axisEndstopActive(Telemetry t,String axis){return axisEndstop(t,axis,"1");}
+ private static boolean axisEndstop(Telemetry t,String axis,String expected){
   if(t==null||t.endstops==null)return false;
   java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)\\b"+axis+"-max\\s*:\\s*(\\d+)\\b").matcher(t.endstops);
-  return m.find()&&"0".equals(m.group(1))&&!m.find();
+  return m.find()&&expected.equals(m.group(1))&&!m.find();
  }
  static boolean yEndstopClear(Telemetry t){return axisEndstopClear(t,"Y");}
  static boolean yTrialPosition(Telemetry t,boolean allowLocal){
@@ -123,7 +128,7 @@ public final class Protocol {
  }
  static ControlResult control(String host,int port,Operation op,Telemetry trialReference,XYTrialSequence.Plan centerPlan,java.util.function.BooleanSupplier permitted,Observer cb)throws IOException{
   Objects.requireNonNull(op);Objects.requireNonNull(permitted);ControlResult result=new ControlResult();
-  boolean central=XYTrialSequence.isStep(op);
+  boolean central=XYTrialSequence.isPlanned(op);
   if(central&&(centerPlan==null||centerPlan.op!=op||centerPlan.prepared!=trialReference)){result.message="Center plan required; no command sent";cb.event("ERROR","XY trial preflight",result.message);return result;}
   final String command=central?centerPlan.command:op.command;
   try(Socket s=new Socket()){s.connect(new InetSocketAddress(host,port),3500);cb.event("STATE","TCP","control connection opened");boolean acquired=false;
@@ -134,7 +139,7 @@ public final class Protocol {
     readSuite(s,result.before,cb);Telemetry t=new Telemetry(result.before);result.beforeLed=t.led;
     if(t.acknowledged!=QUERIES.length||!supported(t)||!ready(t)){result.message="Preflight blocked: exact supported model/firmware, READY state and zero heater targets required";cb.event("ERROR","control preflight",result.message);return result;}
     if(op.guidedTrial()){
-     String trialAxis=XYTrialSequence.isStep(op)?XYTrialSequence.axis(op):op==Operation.Y_TRIAL?"Y":"X";
+     String trialAxis=XYTrialSequence.isPlanned(op)?XYTrialSequence.axis(op):op==Operation.Y_TRIAL?"Y":"X";
      if(trialReference==null||!trialReference.complete||!(central?centerPlan.validFor(op,trialReference,true):trialPosition(op,trialReference,true))||!(central?centerPlan.validFor(op,t,false):trialPosition(op,t,false))||!xTrialMatch(t,trialReference)){result.message=trialAxis+" trial blocked: READY, empty job, eligible central position and unchanged prepared reference required";cb.event("ERROR",trialAxis+" trial preflight",result.message+"; "+t.summary());return result;}
      try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();result.message=trialAxis+" trial preflight interrupted";return result;}
      if(!permitted.getAsBoolean()){result.message=trialAxis+" trial authorization expired";return result;}
@@ -159,8 +164,8 @@ public final class Protocol {
       if(!permitted.getAsBoolean())break;
       Map<String,String> sample=new LinkedHashMap<>();
       for(String q:new String[]{"~M119","~M114"}){cb.event("REQUEST",q,"motion observation sample "+(result.motionSamples+1));String v=exchange(s,q);sample.put(q,v);cb.event(accepted(v)?"RESULT":"ERROR",q,v);if(!accepted(v))throw new IOException("Motion sample incomplete");}
-      Telemetry d=new Telemetry(sample);result.motionSamples++;if(central&&!centerPlan.sampleWithinRequest(t,d)){result.samplesConsistent=false;cb.event("ERROR","XY sample mismatch",op.name()+"; "+motionSignature(d));}if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
-      cb.event("RESULT",op.guidedTrial()?(XYTrialSequence.isStep(op)?op.name()+" sample":op==Operation.Y_TRIAL?"Y trial sample":"X trial sample"):"home sample","elapsedMs="+((System.nanoTime()-sampleStart)/1_000_000L)+"; "+motionSignature(d)+"; changed="+result.reportedMotionChange);
+      Telemetry d=new Telemetry(sample);result.motionSamples++;if(central&&!centerPlan.sampleWithinRequest(t,d)){result.samplesConsistent=false;cb.event("ERROR","motion sample mismatch",op.name()+"; "+motionSignature(d));}if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
+      cb.event("RESULT",op.guidedTrial()?(XYTrialSequence.isPlanned(op)?op.name()+" sample":op==Operation.Y_TRIAL?"Y trial sample":"X trial sample"):"home sample","elapsedMs="+((System.nanoTime()-sampleStart)/1_000_000L)+"; "+motionSignature(d)+"; changed="+result.reportedMotionChange);
      }
     }
     if(!permitted.getAsBoolean()){result.message="Acknowledged; left foreground before postflight; recovery required";return result;}
@@ -168,10 +173,10 @@ public final class Protocol {
     Telemetry post=new Telemetry(result.after);result.afterLed=post.led;
     result.readbackMatches=!op.motion&&(op==Operation.LIGHT_ON?"1":"0").equals(post.led);
     if(op.motion&&!motionSignature(t).equals(motionSignature(post)))result.reportedMotionChange=true;
-    result.message=op.guidedTrial()?(XYTrialSequence.isStep(op)?XYTrialSequence.axis(op):op==Operation.Y_TRIAL?"Y":"X")+" trial acknowledged; reported positions do not prove actual movement. Confirm physical result only after fully stopped.":op.motion?(result.reportedMotionChange?"Homing acknowledged; reported changes observed, physical completion unverified":"Homing acknowledged; no reported motion change, inspect printer"):(result.readbackMatches?"Light command acknowledged; firmware flag matches":"Light command acknowledged; firmware flag disagrees, verify visually");
+    result.message=op.guidedTrial()?(XYTrialSequence.isPlanned(op)?XYTrialSequence.axis(op):op==Operation.Y_TRIAL?"Y":"X")+" trial acknowledged; reported positions do not prove actual movement. Confirm physical result only after fully stopped.":op.motion?(result.reportedMotionChange?"Homing acknowledged; reported changes observed, physical completion unverified":"Homing acknowledged; no reported motion change, inspect printer"):(result.readbackMatches?"Light command acknowledged; firmware flag matches":"Light command acknowledged; firmware flag disagrees, verify visually");
    }catch(IOException e){result.message=(result.sent?"Operation may have executed; inspect printer before any further action: ":"Preflight failed: ")+e.getClass().getSimpleName();cb.event("ERROR","control",result.message);}
    finally{if(acquired){try{cb.event("REQUEST","~M602","release control session");String rel=exchange(s,"~M602");result.released=controlReleased(rel);result.before.put("~M602",rel);result.after.put("~M602",rel);cb.event(result.released?"RESULT":"ERROR","~M602",rel);}catch(IOException e){cb.event("ERROR","~M602","Release unconfirmed: "+e.getClass().getSimpleName());}}}
-  }return result;
+  }if(central&&result.sent&&result.acknowledged&&result.released)result.readbackMatches=centerPlan.expectedReadback(new Telemetry(result.after));return result;
  }
  public static Map<String,String> probe(String host,int port,Observer cb)throws IOException{
   Map<String,String> results=new LinkedHashMap<>();try(Socket s=new Socket()){s.connect(new InetSocketAddress(host,port),3500);s.setSoTimeout(2500);cb.event("STATE","TCP","connected");

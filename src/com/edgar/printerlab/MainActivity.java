@@ -3,7 +3,7 @@ import android.app.*;import android.os.*;import android.content.*;import android
 import org.json.*;import java.io.*;import java.net.*;import java.nio.charset.StandardCharsets;import java.text.SimpleDateFormat;import java.util.*;import java.util.concurrent.*;
 
 public class MainActivity extends Activity {
- static final String VERSION="0.3.14";
+ static final String VERSION="0.3.15";
  final int BG=0xff10151b,PANEL=0xff1b252e,ACCENT=0xff5be0c1,FG=0xffecf4f8,MUTED=0xffafc0cc;
  final ExecutorService jobs=Executors.newSingleThreadExecutor();
  final Handler main=new Handler(Looper.getMainLooper()); final String session=UUID.randomUUID().toString();
@@ -18,6 +18,12 @@ public class MainActivity extends Activity {
  Button homeFrameBtn,clearHomeBtn;
  XYTrialSequence.HomeFrame homeFrame;
  XYTrialSequence.Plan xyPlan,xyActivePlan;
+ TextView jogStatus,jogCoordinates,zStatus;
+ View jogMap;
+ Button[] jogButtons=new Button[4];Button zDown,zUp,jogRecover;
+ double jogAmount=5;int zStage=0;boolean jogFault=false,jogGood=false;
+ String jogMessage="Use Home reference and park the axes near center.",jogFaultReason="";
+ JSONArray jogResults=new JSONArray();XYTrialSequence.Plan jogActive;Telemetry jogAfter;
  String homeFrameMessage="Not captured — use the printer touchscreen Home.";
 
  boolean priorRightUsed=false; String priorRightOutcome="Not recorded";
@@ -38,8 +44,12 @@ public class MainActivity extends Activity {
  priorRightUsed=settings.getBoolean("xTrialUsed039",false);priorRightOutcome=settings.getString("xTrialOutcome039","Not recorded");
  xyStage=settings.getInt("xyStage0314",0);xyAttempted=settings.getBoolean("xyAttempted0314",false);xyStopped=settings.getBoolean("xyStopped0314",false);xyStopReason=settings.getString("xyStopReason0314","");
  try{xyResults=new JSONArray(settings.getString("xyResults0314","[]"));}catch(Exception e){xyStopped=true;xyStopReason="Invalid saved trial history";}
+ jogFault=settings.getBoolean("jogFault0315",false);jogFaultReason=settings.getString("jogFaultReason0315","");
+ zStage=settings.getInt("zStage0315",0);if(zStage<0||zStage>2){jogFault=true;jogFaultReason="Invalid Z trial history";}
+ try{jogResults=new JSONArray(settings.getString("jogResults0315","[]"));}catch(Exception e){jogFault=true;jogFaultReason="Invalid saved jog history";}
+ if(motionPending&&XYTrialSequence.jogFromKind(pendingMotionKind)!=null){jogFault=true;jogFaultReason="Earlier jog outcome unresolved; recover and export. No new remote motion.";}
  if(xyStage<0||xyStage>XYTrialSequence.STEPS.length||xyStage>xyResults.length()){xyStopped=true;xyStopReason="Invalid saved trial stage";}
- if(motionPending&&(!xyAttempted||XYTrialSequence.fromKind(pendingMotionKind)==null)){xyStopped=true;xyStopReason="Earlier motion unresolved; export after recovery.";settings.edit().putBoolean("xyStopped0314",true).putString("xyStopReason0314",xyStopReason).commit();}
+ if(motionPending&&XYTrialSequence.jogFromKind(pendingMotionKind)==null&&(!xyAttempted||XYTrialSequence.fromKind(pendingMotionKind)==null)){xyStopped=true;xyStopReason="Earlier motion unresolved; export after recovery.";settings.edit().putBoolean("xyStopped0314",true).putString("xyStopReason0314",xyStopReason).commit();}
  if(!motionPending&&xyAttempted){xyStopped=true;if(xyStopReason.isEmpty())xyStopReason="Prior attempt recorded without completed recovery. Export; do not retry.";}
  // Never unlock an unresolved motion on upgrade. If an earlier X trial is
  // pending, require its physical recovery and conservatively hold this trial.
@@ -57,6 +67,125 @@ public class MainActivity extends Activity {
  LinearLayout card(LinearLayout root,String name){LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(dp(16),dp(14),dp(16),dp(14));l.setBackground(bg(PANEL,16));add(root,l,14);TextView t=label(name,18,FG);t.setTypeface(null,1);add(l,t,0);return l;}
  Button button(LinearLayout l,String name,Runnable r){Button b=new Button(this);b.setText(name);b.setAllCaps(false);b.setTextColor(BG);b.setBackgroundTintList(ColorStateList.valueOf(ACCENT));b.setMinHeight(dp(48));add(l,b,7);b.setOnClickListener(v->{log("USER_ACTION",b.getText().toString(),"","pressed");r.run();});return b;}
  TextView metric(LinearLayout row,String title){LinearLayout col=new LinearLayout(this);col.setOrientation(1);col.setPadding(dp(12),dp(12),dp(12),dp(12));col.setBackground(bg(0xff111b23,12));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.setMargins(dp(3),0,dp(3),0);row.addView(col,p);add(col,label(title,12,MUTED),0);TextView v=label("—",20,FG);v.setTypeface(null,1);add(col,v,4);return v;}
+ void buildJogUI(LinearLayout root){
+  LinearLayout card=card(root,"2 • Manual X/Y movement");
+  add(card,label("Move only one axis at a time. Stay by the printer, hands clear, switch accessible. Keep at least 40 mm physical clearance in both directions on X/Y. A live coordinate is not proof of clearance.",13,MUTED),6);
+  jogCoordinates=label("Home-relative position unavailable",14,ACCENT);add(card,jogCoordinates,8);
+  jogMap=new View(this){
+   Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+   void txt(Canvas c,String t,float x,float y,int color,float size,Paint.Align align){p.setColor(color);p.setTextSize(dp(size));p.setTextAlign(align);p.setStyle(Paint.Style.FILL);c.drawText(t,x,y,p);}
+   @Override protected void onDraw(Canvas c){super.onDraw(c);float w=getWidth(),h=getHeight();float side=Math.min(w-dp(115),h-dp(54));if(side<dp(60))return;float l=(w-side-dp(60))/2,t=dp(26),r=l+side,b=t+side;
+    p.setColor(0xff101b24);p.setStyle(Paint.Style.FILL);c.drawRoundRect(l,t,r,b,dp(6),dp(6),p);p.setColor(0xff425560);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1));c.drawRoundRect(l,t,r,b,dp(6),dp(6),p);
+    float k=side/150f;p.setColor(0xff28665f);p.setStyle(Paint.Style.FILL);c.drawRect(l+40*k,t+40*k,l+110*k,t+110*k,p);p.setColor(0xff68b6a7);p.setStyle(Paint.Style.STROKE);c.drawRect(l+40*k,t+40*k,l+110*k,t+110*k,p);
+    p.setStyle(Paint.Style.FILL);p.setColor(0xffc9d4dc);c.drawCircle(r,t,dp(4),p);txt(c,"HOME",r,t-dp(7),MUTED,10,Paint.Align.RIGHT);txt(c,"FRONT",l+side/2,b+dp(18),MUTED,11,Paint.Align.CENTER);
+    txt(c,"REAR",l,t-dp(7),MUTED,11,Paint.Align.LEFT);
+    double[] pos=validProbe&&homeFrame!=null?homeFrame.relative(telemetry):null;
+    if(pos!=null&&pos[0]>=0&&pos[0]<=150&&pos[1]>=0&&pos[1]<=150){float x=r-(float)pos[0]*k,y=t+(float)pos[1]*k;p.setColor(ACCENT);c.drawCircle(x,y,dp(6),p);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));c.drawCircle(x,y,dp(10),p);p.setStyle(Paint.Style.FILL);}
+    else txt(c,"No plotted position",l+side/2,t+side/2,FG,12,Paint.Align.CENTER);
+    float zx=r+dp(31);p.setColor(0xff425560);p.setStrokeWidth(dp(5));c.drawLine(zx,t,zx,b,p);p.setColor(0xff28665f);c.drawLine(zx,t+40*k,zx,t+110*k,p);if(pos!=null&&pos[2]>=0&&pos[2]<=150){p.setColor(ACCENT);c.drawCircle(zx,t+(float)pos[2]*k,dp(5),p);}txt(c,"Z",zx,t-dp(7),MUTED,11,Paint.Align.CENTER);txt(c,"down",zx,b+dp(18),MUTED,10,Paint.Align.CENTER);
+   }
+  };jogMap.setContentDescription("Nominal 150 mm coordinate map; highlighted diagnostic central band. Not a measured travel limit.");card.addView(jogMap,new LinearLayout.LayoutParams(-1,dp(235)));add(card,label("Shaded area: home-relative 40–110 mm test band; not a measured travel limit.",12,MUTED),0);
+  add(card,label("Suggested first test: 5 mm left, right, back, front. Confirm each observed result and wait for telemetry to resume. Then try other sizes only if you can visually verify motion; choose Not sure if you cannot. Each request takes about 15 seconds of observation.",13,MUTED),6);
+  add(card,label("Step size (mm)",13,MUTED),6);
+  RadioGroup sizes=new RadioGroup(this);sizes.setOrientation(RadioGroup.HORIZONTAL);double[] amounts={0.5,1,5,10};
+  for(int i=0;i<amounts.length;i++){final double a=amounts[i];RadioButton rb=new RadioButton(this);rb.setText(a==0.5?"0.5":String.valueOf((int)a));rb.setTextColor(FG);rb.setButtonTintList(ColorStateList.valueOf(ACCENT));rb.setId(View.generateViewId());sizes.addView(rb,new RadioGroup.LayoutParams(0,-2,1));if(a==jogAmount)sizes.check(rb.getId());rb.setOnClickListener(v->{jogAmount=a;log("USER_ACTION","jog step size","","mm="+a);updateJogUI();});}add(card,sizes,4);
+  LinearLayout row1=new LinearLayout(this);row1.setOrientation(0);add(card,row1,4);jogButtons[0]=jogButton(row1,"← X Left",Protocol.Operation.JOG_X_LEFT);jogButtons[1]=jogButton(row1,"X Right →",Protocol.Operation.JOG_X_RIGHT);
+  LinearLayout row2=new LinearLayout(this);row2.setOrientation(0);add(card,row2,4);jogButtons[2]=jogButton(row2,"↑ Y Back",Protocol.Operation.JOG_Y_BACK);jogButtons[3]=jogButton(row2,"↓ Y Front",Protocol.Operation.JOG_Y_FRONT);
+  jogStatus=label("",14,ACCENT);add(card,jogStatus,8);
+  jogRecover=button(card,"Record actual motion / recover",()->showHomeRecovery());
+  add(card,label("If raw target exceeds ±25 mm, stop. Before a new, unattempted move only, you can power cycle the idle, cool printer while physically centered, home again, capture Home, then manually return near that same center. Do not reset/reinstall to replay uncertain movement.",12,MUTED),8);
+  button(card,"Export movement diagnostics (JSON)",()->export());
+  LinearLayout z=card(root,"3 • First Z-axis tests (optional)");
+  add(z,label("XY movement is verified; remote Z is not. With the printer idle and cool, use the touchscreen to place all three axes near their physical middle. The nozzle must have at least 40 mm actual clearance upward AND downward, including from the empty bed. If raw Z target is blocked, center-rebase at mid-height as explained above. Keep X/Y central. One 5 mm down trial, then one 5 mm up trial after verified recovery. No general Z jog yet.",14,FG),8);
+  zStatus=label("",14,ACCENT);add(z,zStatus,6);zDown=button(z,"Z down 5 mm • one-time test",()->requestJog(Protocol.Operation.JOG_Z_DOWN,5));zUp=button(z,"Z up 5 mm • one-time test",()->requestJog(Protocol.Operation.JOG_Z_UP,5));
+  button(z,"Export Z diagnostics (JSON)",()->export());
+ }
+ Button jogButton(LinearLayout row,String name,Protocol.Operation op){
+  Button btn=new Button(this);btn.setText(name);btn.setAllCaps(false);btn.setTextColor(BG);btn.setBackgroundTintList(ColorStateList.valueOf(ACCENT));btn.setMinHeight(dp(48));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.setMargins(dp(3),0,dp(3),0);row.addView(btn,p);btn.setOnClickListener(v->requestJog(op,jogAmount));return btn;
+ }
+ String jogBlock(Protocol.Operation op,double amount){
+  if(jogFault)return "Remote movement held: "+jogFaultReason;
+  if(motionPending)return "Resolve the last physical motion before another command.";
+  if(xyAttempted||xyStage>0&&xyStage<XYTrialSequence.STEPS.length&&!xyStopped)return "Prior guided test incomplete; resolve/export it before manual movement.";
+  if(!controlAllowed())return "Connect / refresh while READY, idle and in foreground; exit touchscreen Move.";
+  if(lastUpdate==0||System.currentTimeMillis()-lastUpdate>30000||System.currentTimeMillis()<lastUpdate)return "Refresh telemetry first (snapshot more than 30 seconds old).";
+  if(op==Protocol.Operation.JOG_Z_DOWN&&zStage!=0||op==Protocol.Operation.JOG_Z_UP&&zStage!=1)return "Z trial not available at this stage.";
+  return XYTrialSequence.whyBlocked(op,homeFrame,telemetry,false,amount);
+ }
+ void updateJogUI(){
+  if(jogStatus==null)return;
+  if(jogMap!=null)jogMap.invalidate();
+  jogCoordinates.setText(homeFrame==null||!validProbe?"Home-relative XYZ unavailable":homeFrame.display(telemetry));
+  Protocol.Operation[] ops={Protocol.Operation.JOG_X_LEFT,Protocol.Operation.JOG_X_RIGHT,Protocol.Operation.JOG_Y_BACK,Protocol.Operation.JOG_Y_FRONT};
+  StringBuilder available=new StringBuilder();String first="";
+  for(int i=0;i<ops.length;i++){String why=jogBlock(ops[i],jogAmount);if(i==0)first=why;if(why.isEmpty()){if(available.length()>0)available.append(", ");available.append(ops[i].title);}if(jogButtons[i]!=null)jogButtons[i].setEnabled(foreground&&!busy&&!controlDialog&&!motionPending&&!jogFault);}
+  jogStatus.setText((available.length()>0?"Available at "+jogAmount+" mm: "+available:"Blocked: "+first)+"\n"+jogMessage+"\nMovement observations recorded: "+jogResults.length());
+  if(jogRecover!=null){jogRecover.setVisibility(motionPending&&XYTrialSequence.jogFromKind(pendingMotionKind)!=null?View.VISIBLE:View.GONE);jogRecover.setEnabled(ControlPolicy.canRecover(foreground,busy,controlDialog,motionPending,monitoring));}
+  if(zStatus!=null){String why=zStage>=2?"Both vertical observations completed; export diagnostics.":jogBlock(zStage==0?Protocol.Operation.JOG_Z_DOWN:Protocol.Operation.JOG_Z_UP,5);zStatus.setText("Z trial "+zStage+"/2 complete. "+(why.isEmpty()?"Current trial eligible; verify clearance.":why));zDown.setEnabled(zStage==0&&foreground&&!busy&&!controlDialog&&!motionPending&&!jogFault);zUp.setEnabled(zStage==1&&foreground&&!busy&&!controlDialog&&!motionPending&&!jogFault);}
+ }
+ void requestJog(Protocol.Operation op,double amount){
+  String why=jogBlock(op,amount);if(!why.isEmpty()){jogMessage=why;log("STATE","jog blocked","",op.name()+"; "+why);updateJogUI();Toast.makeText(this,why,Toast.LENGTH_LONG).show();return;}
+  final XYTrialSequence.Plan plan=XYTrialSequence.Plan.build(op,homeFrame,telemetry,amount);if(plan==null)return;
+  final long epoch=authorizationEpoch;final boolean wasMonitoring=monitoring;controlDialog=true;if(wasMonitoring)stopMonitor("paused for jog confirmation");updateControls();
+  String clearance=XYTrialSequence.vertical(op)?"All axes physically central, with at least 40 mm of actual UP and DOWN clearance from bed and upper limit.":"Head and bed physically near center, 40 mm clear both directions of X and Y, nozzle high and safely clear.";
+  AlertDialog d=new AlertDialog.Builder(this).setTitle(op.title+" • "+amount+" mm?")
+   .setMessage("Confirm the SAME printer is physically stopped and no reboot/reset since Home. "+clearance+" Fully assembled, dry 15–30°C independently verified, idle with no file or heater targets; FlashPrint disconnected. Raw command target "+String.format(Locale.US,"%.3f",plan.target)+" mm. Stay beside power switch, hands clear. If any unexpected/continued motion, immediately switch OFF. One command only; verify actual movement after observation. If unsure, cancel.")
+   .setPositiveButton("Confirm one movement",(dd,w)->{controlDialog=false;updateControls();if(epoch==authorizationEpoch&&homeFrame==plan.home&&jogBlock(op,amount).isEmpty()&&plan.validFor(op,telemetry,false))executeJog(plan,wasMonitoring,epoch);else{jogMessage="Reference changed or expired; no command sent. Refresh first.";updateControls();resumeAfterControl(wasMonitoring,epoch,"jog confirmation expired");}})
+   .setNegativeButton("Cancel",(dd,w)->{controlDialog=false;updateControls();resumeAfterControl(wasMonitoring,epoch,"jog cancelled");}).create();
+  d.setOnCancelListener(dd->{controlDialog=false;updateControls();resumeAfterControl(wasMonitoring,epoch,"jog cancelled");});d.show();
+ }
+ void executeJog(XYTrialSequence.Plan plan,boolean wasMonitoring,long epoch){
+  if(!jogBlock(plan.op,plan.amount).isEmpty()||homeFrame!=plan.home||epoch!=authorizationEpoch||!plan.validFor(plan.op,telemetry,false))return;
+  String ip=target();if(ip==null||homeFrame!=plan.home||!controlAllowed())return;String cid=UUID.randomUUID().toString();
+  jogActive=plan;jogAfter=null;jogGood=false;invalidateYReference("Manual move consumes old prepared reference");setBusy(true);
+  recoveryPromptShown=false;resumeHomeMonitor=wasMonitoring;homeMonitorEpoch=epoch;stockHomeVerified=false;stockHomeAt=-1;
+  if(!setMotionPending(true,plan.op.name())){jogMessage="Cannot persist motion lock; no command sent.";setBusy(false);return;}
+  jogMessage="Preflight and observation • "+plan.command+" — stay beside printer.";updateControls();
+  log("REQUEST","jog",cid,"amount="+plan.amount+"; "+plan.command+"; home="+plan.home.rawText()+"; before="+plan.prepared.summary());
+  jobs.execute(()->{try{
+   Protocol.ControlResult r=Protocol.control(ip,Protocol.PORT,plan.op,plan.prepared,plan,()->foreground&&authorizationEpoch==epoch&&!Thread.currentThread().isInterrupted(),(k,c,m)->log(k,c,cid,m));
+   log(r.connectionHealthy()?"RESULT":"ERROR","jog result",cid,r.summary());
+   main.post(()->{if(isDestroyed())return;lastControl=plan.op.title+": "+r.summary();
+    jogAfter=new Telemetry(r.after);jogGood=r.sent&&r.acknowledged&&r.released&&r.motionSamples==6&&r.samplesConsistent&&r.connectionHealthy()&&r.reportedMotionChange&&plan.expectedReadback(jogAfter);
+    Map<String,String> latest=r.after.size()>2?r.after:r.before;telemetry=new Telemetry(latest);lastProbe=replyText(latest);lastUpdate=System.currentTimeMillis();validProbe=telemetry.complete;
+    if(!validProbe)invalidateHomeFrame("Jog connection not fully verified; recapture Home.");
+    if(!r.sent){jogMessage="No command sent: "+r.message;if(!validProbe||!XYTrialSequence.idle(telemetry,false))invalidateHomeFrame("Preflight did not confirm stable idle status; capture Home again.");boolean cleared=setMotionPending(false);if(cleared){jogActive=null;jogAfter=null;}resumeHomeMonitor=false;}
+    else jogMessage=r.message+"\n"+(jogGood?"Readback matched. Confirm actual stopped movement.":"Readback uncertain; inspect and recover, no automatic retry.");
+    setBusy(false);renderTelemetry();updateControls();if(r.sent||motionPending)maybeShowHomeRecovery();else resumeAfterControl(wasMonitoring,epoch,"jog not sent");
+   });
+  }catch(Exception e){log("ERROR","jog exception",cid,e.toString());main.post(()->{if(isDestroyed())return;validProbe=false;jogGood=false;jogMessage="Jog outcome uncertain. Inspect printer; do not repeat.";invalidateHomeFrame("Jog connection uncertain.");setBusy(false);renderTelemetry();updateControls();maybeShowHomeRecovery();});}});
+ }
+ void showJogRecovery(Protocol.Operation op,long epoch){
+  XYTrialSequence.Plan plan=jogActive;
+  String expected=plan==null?"Unknown previous motion; fully stopped":XYTrialSequence.jogObservation(op,plan.amount);
+  String[] choices={expected,"Wrong distance, direction or other axis moved; fully stopped","No visible movement; fully stopped","Not sure; fully stopped"};
+  AlertDialog d=new AlertDialog.Builder(this).setTitle("Verify actual motion — "+op.title).setSingleChoiceItems(choices,-1,null)
+   .setPositiveButton("Save observation",(dd,w)->{int sel=((AlertDialog)dd).getListView().getCheckedItemPosition();if(sel>=0)recoverJog(op,choices[sel],epoch);else dismissHomePrompt();})
+   .setNegativeButton("Wait / not stopped",(dd,w)->dismissHomePrompt()).create();
+  d.setOnCancelListener(dd->dismissHomePrompt());d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);d.getListView().setOnItemClickListener((parent,view,pos,id)->{d.getListView().setItemChecked(pos,true);d.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);});
+ }
+ void recoverJog(Protocol.Operation op,String observed,long epoch){
+  controlDialog=false;updateControls();if(epoch!=authorizationEpoch||XYTrialSequence.jogFromKind(pendingMotionKind)!=op||!ControlPolicy.canRecover(foreground,busy,controlDialog,motionPending,monitoring))return;
+  String ip=target();if(ip==null)return;String cid=UUID.randomUUID().toString();XYTrialSequence.Plan plan=jogActive;Telemetry after=jogAfter;boolean good=jogGood;setBusy(true);jogMessage="Checking stationary recovery…";updateControls();log("REQUEST","jog recovery",cid,observed);
+  jobs.execute(()->{try{
+   Map<String,String> a=Protocol.probe(ip,Protocol.PORT,(k,c,m)->log(k,c,cid,m));Telemetry first=new Telemetry(a);
+   Thread.sleep(500);Map<String,String> b=Protocol.probe(ip,Protocol.PORT,(k,c,m)->log(k,c,cid,m));Telemetry second=new Telemetry(b);
+   boolean safe=first.complete&&second.complete&&XYTrialSequence.idle(first,false)&&XYTrialSequence.idle(second,false)&&XYTrialSequence.stationary(first,second);
+   main.post(()->{if(isDestroyed())return;telemetry=second;lastProbe=replyText(b);lastUpdate=System.currentTimeMillis();validProbe=second.complete;
+    if(!safe||!foreground||epoch!=authorizationEpoch){jogMessage="Recovery not verified. Motion lock retained. Inspect the printer and retry read-only recovery only.";log("ERROR","jog recovery",cid,jogMessage);if(!validProbe)invalidateHomeFrame("Recovery incomplete.");setBusy(false);renderTelemetry();updateControls();return;}
+    boolean passed=!jogFault&&plan!=null&&plan.home==homeFrame&&plan.op==op&&plan.mayAdvance(good,observed,after,first)&&plan.mayAdvance(good,observed,after,second);
+    try{
+     JSONArray records=new JSONArray(jogResults.toString());JSONObject r=new JSONObject();r.put("operation",op.name());r.put("amountMm",plan==null?0:plan.amount);r.put("command",plan==null?"":plan.command);r.put("home",plan==null?"":plan.home.rawText());r.put("before",plan==null?"":plan.prepared.summary());r.put("postflight",after==null?"":after.summary());r.put("recoveryFirst",first.summary());r.put("recoverySecond",second.summary());r.put("observation",observed);r.put("passed",passed);if(records.length()>=100)records.remove(0);records.put(r);
+     int nextZ=zStage+(passed&&XYTrialSequence.vertical(op)?1:0);String fault=passed?"":"Uncertain or mismatched physical/readback outcome. Export diagnostics; no new remote movement in this build.";
+     boolean committed=settings.edit().putInt("zStage0315",nextZ).putString("jogResults0315",records.toString()).putBoolean("jogFault0315",!passed).putString("jogFaultReason0315",fault).putBoolean("motionPending",false).commit();
+     if(committed){motionPending=false;zStage=nextZ;jogResults=records;jogFault=!passed;jogFaultReason=fault;jogMessage=passed?"Verified: "+observed:fault;jogActive=null;jogAfter=null;jogGood=false;if(!passed)invalidateHomeFrame(fault);}
+     else{jogMessage="Cannot persist recovery; motion lock retained.";}
+     log(committed?"TEST_RESULT":"ERROR","jog recovery",cid,"passed="+passed+"; persisted="+committed+"; "+observed);
+    }catch(Exception e){log("ERROR","jog recovery",cid,e.toString());jogMessage="Recovery save failed; lock retained.";}
+    setBusy(false);renderTelemetry();updateControls();if(!motionPending){boolean resume=resumeHomeMonitor;resumeHomeMonitor=false;resumeAfterControl(resume,homeMonitorEpoch,"jog recovery complete");}
+   });
+  }catch(Exception e){log("ERROR","jog recovery",cid,e.toString());main.post(()->{if(isDestroyed())return;validProbe=false;invalidateHomeFrame("Recovery connection failed; motion locked.");jogMessage="Recovery failed; inspect printer; lock retained.";setBusy(false);renderTelemetry();updateControls();});}});
+ }
  void buildUI(){getWindow().setStatusBarColor(BG);ScrollView sc=new ScrollView(this);sc.setFillViewport(true);LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(16),dp(18),dp(16),dp(24));root.setBackgroundColor(BG);sc.addView(root);setContentView(sc);
  TextView title=label("Printer Lab",30,FG);title.setTypeface(null,1);add(root,title,0);add(root,label("ADVENTURER SERIES   •   v"+VERSION,12,ACCENT),3);
  LinearLayout network=card(root,"Printer connection");host=new EditText(this);host.setSingleLine(true);host.setInputType(android.text.InputType.TYPE_TEXT_VARIATION_URI|android.text.InputType.TYPE_CLASS_TEXT);host.setTextColor(FG);host.setHint("192.168.x.x");host.setHintTextColor(MUTED);host.setText(settings.getString("host",""));add(network,host,6);
@@ -71,14 +200,19 @@ public class MainActivity extends Activity {
  temps=label("Endstops: —",12,MUTED);add(tele,temps,6);
  monitorBtn=button(tele,"Start live telemetry",()->{if(monitoring)stopMonitor("user stopped");else requestMonitor();});
  monitorStatus=label("Read-only refreshes every 5 seconds while idle, 8 seconds during the verified local PAUSED pattern. Remote controls require READY.",12,MUTED);add(tele,monitorStatus,6);
- LinearLayout yCard=card(root,"Current test — Center-based X + Y");
- add(yCard,label("Home is physical, not the numbers on the printer. This app creates a temporary zero reference and tests four directions near the physical center.",13,ACCENT),6);
+ LinearLayout homeCard=card(root,"1 • Physical home reference");
+ add(homeCard,label("With the printer idle, clear and in a dry 15–30°C room, use the printer touchscreen Home all axes. Wait until stopped: head right/high, plate rear. Exit Move and refresh READY. Capture this physical position; the raw numbers need not be zero.",14,FG),8);
+ homeFrameBtn=button(homeCard,"Set Home as Zero • read only",()->requestHomeFrame());
+ homeFrameStatus=label("",13,ACCENT);add(homeCard,homeFrameStatus,6);
+ clearHomeBtn=button(homeCard,"Clear home reference (after restart / change)",()->{invalidateHomeFrame("Cleared by user; physically home and recapture.");renderTelemetry();updateControls();});
+ add(homeCard,label("Using the touchscreen, park head and plate near physical center (about 75 mm from Home); leave the nozzle high and clear. Exit Move and wait READY. If any axis was reset, recapture Home. No need to hit an exact coordinate.",13,MUTED),8);
+ buildJogUI(root);
+ LinearLayout oldContainer=card(root,"Prior four-direction test");
+ add(oldContainer,label("v0.3.14 passed all four X/Y directions on your stock printer. The old guided test remains available for reference; repeating it is not required.",13,MUTED),6);
+ LinearLayout yCard=new LinearLayout(this);yCard.setOrientation(1);yCard.setVisibility(xyAttempted&&motionPending&&XYTrialSequence.fromKind(pendingMotionKind)!=null?View.VISIBLE:View.GONE);
+ button(oldContainer,"Show / hide previous test",()->yCard.setVisibility(yCard.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));add(oldContainer,yCard,8);
  xyChecklist=label("",14,FG);add(yCard,xyChecklist,8);
- add(yCard,label("1. Connect / refresh above; Start live telemetry. Use only the same fully assembled, dry printer, idle with no print job, both heater targets OFF, independently measured room 15–30°C (59–86°F). Keep physical switch accessible. Do not reinstall to retry an uncertain command.",14,FG),8);
- add(yCard,label("2. On the PRINTER touchscreen, use Home all axes if safe. Wait for all movement to stop and return to the menu. Verify it is physically homed (head right and high, plate rear). Do not move anything yet. Tap Set Home as Zero; it only reads coordinates, even if they are large or negative.",14,FG),8);
- homeFrameBtn=button(yCard,"Set Home as Zero • read only",()->requestHomeFrame());
- homeFrameStatus=label("",13,ACCENT);add(yCard,homeFrameStatus,6);
- clearHomeBtn=button(yCard,"Clear home reference (after restart / change)",()->{invalidateHomeFrame("Cleared by user; physically home and recapture.");renderTelemetry();updateControls();});
+ add(yCard,label("Use physical Home reference above. Confirm safe idle and centered clearance before starting.",14,FG),8);
  add(yCard,label("3. Use the PRINTER Move screen, X and Y only, in small safe steps to bring printhead and build plate physically near center; leave Z high. App home-relative X (left from home) and Y (front from home) should each be near 75 mm. 40–110 mm is a flexible diagnostic band; you do not need an exact number. Both X and Y must have at least 40 mm real unobstructed clearance in BOTH directions. Stop if physical location and coordinates disagree. Keep live telemetry running; exit Move without moving and wait for READY.",14,FG),8);
  xyStepLabel=label("",15,FG);xyStepLabel.setTypeface(null,1);add(yCard,xyStepLabel,10);
  yTrialStatus=label("",14,ACCENT);add(yCard,yTrialStatus,10);
@@ -105,7 +239,7 @@ public class MainActivity extends Activity {
  homeAll=button(ctrl,"Remote home all axes (experimental)",()->requestControl(Protocol.Operation.HOME_ALL));homeXY=button(ctrl,"Remote home X and Y (experimental)",()->requestControl(Protocol.Operation.HOME_XY));
  observeBtn=button(ctrl,"Resolve motion / recover controls",()->showHomeRecovery());
  add(ctrl,label("Motion requests are experimental. Stay at the printer. Keep the power switch accessible. ACK does not prove motion stopped.",12,0xffffcf8a),8);
- add(ctrl,label("General jogging and heating are disabled. For the current X + Y sequence, use the numbered instructions above; remote Home is not required.",13,MUTED),8);
+ add(ctrl,label("Bounded manual X/Y and supervised Z controls are above. Heating, extrusion and arbitrary G-code remain disabled.",13,MUTED),8);
  referenceBtn=button(ctrl,"Capture position reference",()->captureReference(null));
  referenceStatus=label("Saved references: "+references.length(),13,MUTED);add(ctrl,referenceStatus,4);
  LinearLayout video=card(root,"Camera");preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setBackgroundColor(0xff080c10);LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(-1,dp(224));pp.topMargin=dp(10);video.addView(preview,pp);camStatus=label("Camera stopped. Enable Manual Mode on the printer if idle.",13,MUTED);add(video,camStatus,8);camBtn=button(video,"Start camera",()->{if(cameraOn)stopCamera("user");else startCamera();});
@@ -141,7 +275,7 @@ public class MainActivity extends Activity {
   if(homeFrameStatus!=null)homeFrameStatus.setText(homeFrame==null?homeFrameMessage:"Home captured (software-only): "+homeFrame.rawText()+"\nCurrent: "+(validProbe?homeFrame.display(telemetry):"unavailable"));
  }
  void updateControls(){if(probe==null||monitorBtn==null)return;
- renderHomeFrame();if(homeFrameBtn!=null){homeFrameBtn.setEnabled(foreground&&!controlDialog&&!motionPending);clearHomeBtn.setEnabled(foreground&&!busy&&!controlDialog&&!motionPending&&homeFrame!=null);}
+ renderHomeFrame();updateJogUI();if(homeFrameBtn!=null){homeFrameBtn.setEnabled(foreground&&!controlDialog&&!motionPending);clearHomeBtn.setEnabled(foreground&&!busy&&!controlDialog&&!motionPending&&homeFrame!=null);}
 
  if(monitoring||cameraOn||busy)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
  probe.setEnabled(ControlPolicy.canRefresh(foreground,busy,controlDialog,monitoring));
@@ -149,7 +283,7 @@ public class MainActivity extends Activity {
  monitorBtn.setEnabled(!controlDialog&&(monitoring||ControlPolicy.canMonitor(foreground,busy,controlDialog,motionPending,validProbe,telemetry,true)));
  monitorBtn.setText(monitoring?"Stop live telemetry":"Start live telemetry");
  boolean allow=controlAllowed(),recover=ControlPolicy.canRecover(foreground,busy,controlDialog,motionPending,monitoring);
- if(lightOn!=null){lightOn.setEnabled(allow);lightOff.setEnabled(allow);boolean allowHome=(xyStopped||xyCurrent()==null)&&axisStep<0&&ControlPolicy.canHome(foreground,busy,controlDialog,motionPending,validProbe,telemetry,stockHomeVerified);homeAll.setEnabled(allowHome);homeXY.setEnabled(allowHome);stockHomeBtn.setEnabled(allow);stockHomeBtn.setText("Record touchscreen Home test"+(stockHomeVerified?" • passed":""));
+ if(lightOn!=null){lightOn.setEnabled(allow);lightOff.setEnabled(allow);boolean allowHome=!jogFault&&(xyStopped||xyCurrent()==null)&&axisStep<0&&ControlPolicy.canHome(foreground,busy,controlDialog,motionPending,validProbe,telemetry,stockHomeVerified);homeAll.setEnabled(allowHome);homeXY.setEnabled(allowHome);stockHomeBtn.setEnabled(allow);stockHomeBtn.setText("Record touchscreen Home test"+(stockHomeVerified?" • passed":""));
  observeBtn.setVisibility(motionPending?View.VISIBLE:View.GONE);observeBtn.setEnabled(recover);
  recoverBtn.setVisibility(motionPending?View.VISIBLE:View.GONE);recoverBtn.setEnabled(recover);recoveryBanner.setVisibility(motionPending?View.VISIBLE:View.GONE);recoveryBanner.setText(busy?"Motion status check in progress. Inspect printer in person.":"Printer connected if status is valid. Motion is unconfirmed: resolve the physical outcome to restore controls. No need to reconnect.");
  if(yTrialBtn!=null){
@@ -237,7 +371,7 @@ public class MainActivity extends Activity {
   String why=homeFrameBlock();if(!why.isEmpty()){Toast.makeText(this,why,Toast.LENGTH_LONG).show();log("STATE","home frame blocked","",why);return;}
   final long epoch=authorizationEpoch;final boolean wasMonitoring=monitoring;controlDialog=true;if(wasMonitoring)stopMonitor("paused for home-frame read-only confirmation");updateControls();
   AlertDialog d=new AlertDialog.Builder(this).setTitle("Set physical Home as Zero?")
-   .setMessage("Confirm you just observed this SAME idle printer complete touchscreen Home on all three axes, with the head at its actual right/high home and the plate fully rear, and all movement stopped. Do not move any axis between Home and capture. The displayed numbers can be anything. Fully assembled, dry, safe room independently measured 15–30°C; no print job or heat targets. This reads only. No printer zero/reset command is sent. If unsure, cancel.")
+   .setMessage("Confirm you just observed this SAME idle printer complete touchscreen Home on all three axes, with the head at its actual right/high home and the plate fully rear, and all movement stopped. Do not move any axis between Home and capture. The displayed numbers can be anything. All three endstop flags must be active in both read-only samples. Fully assembled, dry, safe room independently measured 15–30°C; no print job or heat targets. This reads only. No printer zero/reset command is sent. If unsure, cancel.")
    .setPositiveButton("Physically homed — capture",(dd,w)->{controlDialog=false;updateControls();if(epoch==authorizationEpoch&&homeFrameBlock().isEmpty())captureHomeFrame(wasMonitoring,epoch);else resumeAfterControl(wasMonitoring,epoch,"Home capture cancelled");})
    .setNegativeButton("Cancel",(dd,w)->{controlDialog=false;updateControls();resumeAfterControl(wasMonitoring,epoch,"Home capture cancelled");}).create();
   d.setOnCancelListener(dd->{controlDialog=false;updateControls();resumeAfterControl(wasMonitoring,epoch,"Home capture cancelled");});d.show();
@@ -252,7 +386,7 @@ public class MainActivity extends Activity {
    XYTrialSequence.HomeFrame frame=XYTrialSequence.HomeFrame.capture(first,second);
    log(frame==null?"ERROR":"RESULT","home frame capture",cid,"first="+first.summary()+"; second="+second.summary()+"; raw home="+(frame==null?"refused":frame.rawText()));
    main.post(()->{if(isDestroyed())return;telemetry=second;lastProbe=replyText(b);lastUpdate=System.currentTimeMillis();validProbe=second.complete;
-    if(frame!=null&&foreground&&authorizationEpoch==epoch){homeFrame=frame;homeFrameMessage="Captured";log("TEST_RESULT","home frame accepted",cid,frame.rawText()+"; software XYZ at physical home = zero");}else homeFrameMessage="Capture refused or expired; confirm physical home again.";
+    if(frame!=null&&foreground&&authorizationEpoch==epoch){homeFrame=frame;homeFrameMessage="Captured";log("TEST_RESULT","home frame accepted",cid,frame.rawText()+"; software XYZ at physical home = zero");}else homeFrameMessage="Capture refused or expired; confirm physical home and all three endstop flags active.";
     setBusy(false);renderTelemetry();updateControls();resumeAfterControl(wasMonitoring,epoch,"Home frame capture finished");
    });
   }catch(Exception e){log("ERROR","home frame capture",cid,e.toString());main.post(()->{if(isDestroyed())return;validProbe=false;invalidateHomeFrame("Home capture interrupted; reconnect and recapture.");setBusy(false);renderTelemetry();updateControls();});}});
@@ -261,6 +395,7 @@ public class MainActivity extends Activity {
  void stopXY(String reason){xyStopped=true;xyStopReason=reason;settings.edit().putBoolean("xyStopped0314",true).putString("xyStopReason0314",reason).commit();log("STATE","XY sequence stopped","",reason);}
  boolean freshYReference(){return homeFrame!=null&&xyPlan!=null&&xyPlan.home==homeFrame&&yTrialReference!=null&&yTrialPreparedAt>=0&&SystemClock.elapsedRealtime()-yTrialPreparedAt<=180000;}
  String yPrepBlockReason(){
+  if(jogFault)return "Remote motion held after uncertain jog; export diagnostics.";
   if(xyStopped)return xyStopReason;
   Protocol.Operation op=xyCurrent();
   if(op==null)return "All four steps recorded. Export diagnostics.";
@@ -312,7 +447,7 @@ public class MainActivity extends Activity {
    });
   }catch(Exception e){log("ERROR","XY preparation",cid,e.toString());main.post(()->{if(isDestroyed())return;validProbe=false;invalidateHomeFrame("Center capture interrupted; recapture home.");yPrepOutcome="Capture interrupted; reconnect and retry";setBusy(false);renderTelemetry();updateControls();});}});
  }
- void requestControl(Protocol.Operation op){if(op==null||(op.guidedTrial()&&!XYTrialSequence.isStep(op)))return;if(XYTrialSequence.isStep(op)&&(op!=xyCurrent()||!yTrialAllowed())){explainYBlocked("XY trial",yTrialBlockReason());return;}if(op.motion&&!op.guidedTrial()&&(!stockHomeVerified||(!xyStopped&&xyCurrent()!=null))){log("STATE","home gated","","stock touchscreen Home not verified");controlStatus.setText("Remote Home needs a completed or stopped X/Y sequence and verified touchscreen Home.");return;}if(!controlAllowed()){log("ERROR","control blocked","",op.title+"; "+lastAvailability);controlStatus.setText("Connect/refresh an idle supported printer with both heater targets OFF.");return;}
+ void requestControl(Protocol.Operation op){if(op!=null&&op.motion&&jogFault){controlStatus.setText("Remote motion held: "+jogFaultReason);return;}if(op==null||(op.guidedTrial()&&!XYTrialSequence.isStep(op)))return;if(XYTrialSequence.isStep(op)&&(op!=xyCurrent()||!yTrialAllowed())){explainYBlocked("XY trial",yTrialBlockReason());return;}if(op.motion&&!op.guidedTrial()&&(!stockHomeVerified||(!xyStopped&&xyCurrent()!=null))){log("STATE","home gated","","stock touchscreen Home not verified");controlStatus.setText("Remote Home needs a completed or stopped X/Y sequence and verified touchscreen Home.");return;}if(!controlAllowed()){log("ERROR","control blocked","",op.title+"; "+lastAvailability);controlStatus.setText("Connect/refresh an idle supported printer with both heater targets OFF.");return;}
  final boolean wasMonitoring=monitoring;final long epoch=authorizationEpoch;
  controlDialog=true;if(wasMonitoring)stopMonitor("paused automatically for "+op.title);updateControls();
  String warning=XYTrialSequence.isStep(op)?"Step "+(xyStage+1)+": "+op.title+". Fresh center capture requests raw "+XYTrialSequence.axis(op)+" target "+xyPlan.target+" mm, nominal 10 mm "+XYTrialSequence.direction(op)+" if interpreted as absolute. Other axes unchanged. No restart or coordinate reset since home capture; verify both X and Y have at least 40 mm physical clearance each direction, nozzle high, fully assembled, dry and idle; no job or heat targets, independent room 15–30°C / 59–86°F. If direction, distance, noise or continued motion is unexpected, turn power OFF immediately. Hands clear, stay beside switch. The app will sample for about 15 seconds. No repeat.":op.motion?"Only continue if fully assembled, idle, dry room 15–30°C / 59–86°F and unobstructed build area. Stay beside printer, hands clear, switch accessible. ACK is not physical confirmation.":"Change chamber light while idle. Fresh preflight runs first.";
@@ -338,7 +473,7 @@ public class MainActivity extends Activity {
   log(ok?"TEST_RESULT":"ERROR","XY step outcome","",op.name()+"; observed="+observed+"; advance="+advance+"; persisted="+ok);
   updateControls();return ok;
  }
- void executeControl(Protocol.Operation op,boolean wasMonitoring,long authorizedEpoch){if((XYTrialSequence.isStep(op)&&(op!=xyCurrent()||!yTrialAllowed()))||!controlAllowed()||authorizedEpoch!=authorizationEpoch||(op.motion&&!op.guidedTrial()&&!stockHomeVerified)){log("ERROR","control blocked","",op.title+"; "+lastAvailability);resumeAfterControl(wasMonitoring,authorizedEpoch,"control not sent");return;}String ip=target();if(ip==null||!controlAllowed()||(op.motion&&!op.guidedTrial()&&!stockHomeVerified))return;String cid=UUID.randomUUID().toString();
+ void executeControl(Protocol.Operation op,boolean wasMonitoring,long authorizedEpoch){if((op.motion&&jogFault)||(XYTrialSequence.isStep(op)&&(op!=xyCurrent()||!yTrialAllowed()))||!controlAllowed()||authorizedEpoch!=authorizationEpoch||(op.motion&&!op.guidedTrial()&&!stockHomeVerified)){log("ERROR","control blocked","",op.title+"; "+lastAvailability);resumeAfterControl(wasMonitoring,authorizedEpoch,"control not sent");return;}String ip=target();if(ip==null||!controlAllowed()||(op.motion&&jogFault)||(op.motion&&!op.guidedTrial()&&!stockHomeVerified))return;String cid=UUID.randomUUID().toString();
  final Telemetry prepared=XYTrialSequence.isStep(op)?yTrialReference:null;
  final XYTrialSequence.Plan currentPlan=XYTrialSequence.isStep(op)?xyPlan:null;
  if(XYTrialSequence.isStep(op)){xyBefore=prepared;xyAfter=null;xyActivePlan=currentPlan;xyGood=false;}
@@ -368,6 +503,7 @@ public class MainActivity extends Activity {
   recoveryPromptShown=true;controlDialog=true;final long epoch=authorizationEpoch;updateControls();
   log("STATE","home recovery prompt","","shown; connected="+validProbe+"; prior result="+lastControl);
   final boolean trial=isGuidedMotionKind(pendingMotionKind);final boolean returning="X_RETURN".equals(pendingMotionKind);final boolean y="Y_TRIAL".equals(pendingMotionKind);
+  final Protocol.Operation jogOp=XYTrialSequence.jogFromKind(pendingMotionKind);if(jogOp!=null){showJogRecovery(jogOp,epoch);return;}
   final Protocol.Operation xyOp=XYTrialSequence.fromKind(pendingMotionKind);
   if(xyOp!=null){
    String[] choices={XYTrialSequence.expectedObservation(xyOp),"Moved in expected direction but less than expected; fully stopped","Wrong direction or excessive movement; fully stopped","No visible movement; fully stopped","Not sure whether it moved; fully stopped"};
@@ -533,7 +669,7 @@ public class MainActivity extends Activity {
  testAction.setEnabled(axisStep<0&&active&&!busy&&!controlDialog&&(step!=2||monitoring||validProbe)&&(step!=5||(!motionPending&&validProbe))&&(step!=6||motionPending||validProbe)&&(step!=7||!motionPending));if(active)testAction.setText(new String[]{"Check address","Run probe","Start live telemetry","Start camera","Choose units","Test light",motionPending?"Record homing result":"Home all axes","Capture reference"}[step]);else testAction.setText("Run current step");
  testPass.setEnabled(active&&evidence());testFail.setEnabled(active);}
  void finishStep(boolean pass){if(!testActive||step>=tests.length||pass&&!evidence())return;EditText note=new EditText(this);note.setHint(pass?"Optional note":"What went wrong?");new AlertDialog.Builder(this).setTitle(pass?"Confirm result":"Report problem").setView(note).setPositiveButton("Save",(d,w)->{try{if(pass&&!evidence())return;if(pass&&step==0&&target()==null)return;JSONObject r=new JSONObject();r.put("step",step+1);r.put("title",tests[step]);r.put("expected",directions[step]);r.put("result",pass?"MANUAL_PASS_WITH_EVIDENCE":"MANUAL_FAIL");r.put("note",Protocol.redacted(note.getText().toString()));r.put("timestampMs",System.currentTimeMillis());results.put(r);log("TEST_RESULT",tests[step],testId,r.toString());step++;if(step>=tests.length){testActive=false;log("RESULT","guided test",testId,"finished; see individual results");}saveTest();updateTest();}catch(Exception e){log("ERROR","test",testId,e.toString());}}).setNegativeButton("Cancel",null).show();}
- byte[] snapshot()throws Exception{JSONObject j=new JSONObject();j.put("app","Printer Lab");j.put("version",VERSION);j.put("temperatureUnit",unit.name());j.put("motionPending",motionPending);j.put("pendingMotionKind",pendingMotionKind);j.put("yTrialUsed",yTrialUsed);j.put("yTrialOutcome",yTrialOutcome);j.put("previousXTrialUsed",previousXTrialUsed);j.put("previousXTrialRecordedOutcome",previousXTrialOutcome);j.put("previousPhysicalMovementVerified",priorLeftVerified());j.put("returnReferenceSource",priorLeftSource());j.put("returnReferenceMatchesPrior",matchesPriorLeft(telemetry));j.put("historicalRightXUsed",priorRightUsed);j.put("historicalRightXOutcome",priorRightOutcome);j.put("historicalXBothDirectionsVerifiedExport",true);j.put("historicalYForwardVerifiedExport",true);j.put("historicalYBackwardVerifiedExport",true);j.put("homeRaw",homeFrame==null?"":homeFrame.rawText());j.put("homeRelative",homeFrame==null||!validProbe?"":homeFrame.display(telemetry));j.put("homeFrameMessage",homeFrameMessage);j.put("homeReferenceValid",homeFrame!=null);j.put("xyStage",xyStage);j.put("xyStopped",xyStopped);j.put("xyStopReason",xyStopReason);j.put("xyAttempted",xyAttempted);j.put("xyResults",xyResults);j.put("xyCurrentStep",xyCurrent()==null?"COMPLETE":xyCurrent().name());j.put("xyCurrentCommand",xyPlan==null?"":xyPlan.command);j.put("xyCurrentEligible",xyPlan!=null&&xyPlan.validFor(xyCurrent(),telemetry,false));j.put("xyPostflightHealthy",xyGood);j.put("xyBefore",xyBefore==null?"":xyBefore.summary());j.put("xyAfter",xyAfter==null?"":xyAfter.summary());j.put("yPrepBlockReason",yPrepBlockReason());j.put("yTrialBlockReason",yTrialBlockReason());j.put("yPrepOutcome",yPrepOutcome);j.put("yPreparedReference",yTrialReference==null?"":yTrialReference.summary());j.put("yPreparedFresh",freshYReference());j.put("localMonitorConfirmed",localMonitorConfirmed);j.put("localPausedPattern",ControlPolicy.localPaused(telemetry));j.put("jobFileEvidence",telemetry==null||!telemetry.currentFileKnown?"UNKNOWN":telemetry.currentFileEmpty?"EMPTY":"PRESENT");j.put("stockHomeObservation",stockHomeObservation);j.put("stockHomeVerified",stockHomeVerified);j.put("homeRecoveryPromptShown",recoveryPromptShown);j.put("lastControl",lastControl);j.put("lightVerifiedReadback",lightVerified);j.put("lastLightRequest",lastLightRequest);j.put("lightObservation",lastLightObservation);j.put("lightObservedCorrect",lightObservedCorrect);j.put("controlAvailability",lastAvailability);j.put("homeObserved",homeObserved);j.put("positionReferences",references);j.put("axisMappingRun",axisRun);j.put("axisMappingOutcome",axisOutcome);j.put("axisMappingAttempts",axisAttempts);j.put("session",session);j.put("androidSdk",Build.VERSION.SDK_INT);j.put("status","candidate");j.put("targetEntered",Protocol.localIpv4(settings.getString("host","")));j.put("validProbe",validProbe);j.put("discoveryFound",foundDiscovery);j.put("cameraFrames",frames);j.put("pollSuccess",pollSuccess);j.put("monitoring",monitoring);j.put("lastUpdateMs",lastUpdate);j.put("telemetry",telemetry==null?"":telemetry.summary());j.put("exportedPreviously",exported);j.put("testSession",testId);j.put("testStep",step);j.put("testActive",testActive);j.put("tests",results);j.put("lastProbe",Protocol.redacted(lastProbe));JSONArray events=new JSONArray();synchronized(this){for(File f:new File[]{new File(getFilesDir(),"trace.previous.jsonl"),trace})if(f.exists())try(BufferedReader br=new BufferedReader(new FileReader(f))){String line;while((line=br.readLine())!=null)try{events.put(new JSONObject(line));}catch(Exception ignored){}}}j.put("events",events);return j.toString(2).getBytes(StandardCharsets.UTF_8);}
+ byte[] snapshot()throws Exception{JSONObject j=new JSONObject();j.put("app","Printer Lab");j.put("version",VERSION);j.put("jogResults",jogResults);j.put("jogAmount",jogAmount);j.put("zStage",zStage);j.put("jogFault",jogFault);j.put("jogFaultReason",jogFaultReason);j.put("jogMessage",jogMessage);j.put("jogActiveCommand",jogActive==null?"":jogActive.command);j.put("jogActiveReference",jogActive==null?"":jogActive.prepared.summary());j.put("jogActiveHome",jogActive==null?"":jogActive.home.rawText());j.put("jogPostflight",jogAfter==null?"":jogAfter.summary());j.put("jogPostflightHealthy",jogGood);j.put("temperatureUnit",unit.name());j.put("motionPending",motionPending);j.put("pendingMotionKind",pendingMotionKind);j.put("yTrialUsed",yTrialUsed);j.put("yTrialOutcome",yTrialOutcome);j.put("previousXTrialUsed",previousXTrialUsed);j.put("previousXTrialRecordedOutcome",previousXTrialOutcome);j.put("previousPhysicalMovementVerified",priorLeftVerified());j.put("returnReferenceSource",priorLeftSource());j.put("returnReferenceMatchesPrior",matchesPriorLeft(telemetry));j.put("historicalRightXUsed",priorRightUsed);j.put("historicalRightXOutcome",priorRightOutcome);j.put("historicalXBothDirectionsVerifiedExport",true);j.put("historicalYForwardVerifiedExport",true);j.put("historicalYBackwardVerifiedExport",true);j.put("homeRaw",homeFrame==null?"":homeFrame.rawText());j.put("homeRelative",homeFrame==null||!validProbe?"":homeFrame.display(telemetry));j.put("homeFrameMessage",homeFrameMessage);j.put("homeReferenceValid",homeFrame!=null);j.put("xyStage",xyStage);j.put("xyStopped",xyStopped);j.put("xyStopReason",xyStopReason);j.put("xyAttempted",xyAttempted);j.put("xyResults",xyResults);j.put("xyCurrentStep",xyCurrent()==null?"COMPLETE":xyCurrent().name());j.put("xyCurrentCommand",xyPlan==null?"":xyPlan.command);j.put("xyCurrentEligible",xyPlan!=null&&xyPlan.validFor(xyCurrent(),telemetry,false));j.put("xyPostflightHealthy",xyGood);j.put("xyBefore",xyBefore==null?"":xyBefore.summary());j.put("xyAfter",xyAfter==null?"":xyAfter.summary());j.put("yPrepBlockReason",yPrepBlockReason());j.put("yTrialBlockReason",yTrialBlockReason());j.put("yPrepOutcome",yPrepOutcome);j.put("yPreparedReference",yTrialReference==null?"":yTrialReference.summary());j.put("yPreparedFresh",freshYReference());j.put("localMonitorConfirmed",localMonitorConfirmed);j.put("localPausedPattern",ControlPolicy.localPaused(telemetry));j.put("jobFileEvidence",telemetry==null||!telemetry.currentFileKnown?"UNKNOWN":telemetry.currentFileEmpty?"EMPTY":"PRESENT");j.put("stockHomeObservation",stockHomeObservation);j.put("stockHomeVerified",stockHomeVerified);j.put("homeRecoveryPromptShown",recoveryPromptShown);j.put("lastControl",lastControl);j.put("lightVerifiedReadback",lightVerified);j.put("lastLightRequest",lastLightRequest);j.put("lightObservation",lastLightObservation);j.put("lightObservedCorrect",lightObservedCorrect);j.put("controlAvailability",lastAvailability);j.put("homeObserved",homeObserved);j.put("positionReferences",references);j.put("axisMappingRun",axisRun);j.put("axisMappingOutcome",axisOutcome);j.put("axisMappingAttempts",axisAttempts);j.put("session",session);j.put("androidSdk",Build.VERSION.SDK_INT);j.put("status","candidate");j.put("targetEntered",Protocol.localIpv4(settings.getString("host","")));j.put("validProbe",validProbe);j.put("discoveryFound",foundDiscovery);j.put("cameraFrames",frames);j.put("pollSuccess",pollSuccess);j.put("monitoring",monitoring);j.put("lastUpdateMs",lastUpdate);j.put("telemetry",telemetry==null?"":telemetry.summary());j.put("exportedPreviously",exported);j.put("testSession",testId);j.put("testStep",step);j.put("testActive",testActive);j.put("tests",results);j.put("lastProbe",Protocol.redacted(lastProbe));JSONArray events=new JSONArray();synchronized(this){for(File f:new File[]{new File(getFilesDir(),"trace.previous.jsonl"),trace})if(f.exists())try(BufferedReader br=new BufferedReader(new FileReader(f))){String line;while((line=br.readLine())!=null)try{events.put(new JSONObject(line));}catch(Exception ignored){}}}j.put("events",events);return j.toString(2).getBytes(StandardCharsets.UTF_8);}
  void export(){exportId=UUID.randomUUID().toString();log("REQUEST","export",exportId,"create JSON");try{pendingExport=snapshot();Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("application/json");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"printer-lab-v"+VERSION+"-diagnostics.json");startActivityForResult(i,42);}catch(Exception e){log("ERROR","export",exportId,android.util.Log.getStackTraceString(e));Toast.makeText(this,"Could not open export",Toast.LENGTH_LONG).show();}}
  @Override protected void onActivityResult(int request,int code,Intent data){super.onActivityResult(request,code,data);if(request!=42)return;if(code!=RESULT_OK||data==null||data.getData()==null){log("RESULT","export",exportId,"cancelled");return;}try{if(pendingExport==null)pendingExport=snapshot();int bytes=pendingExport.length;try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"w")){if(out==null)throw new IOException("No output stream");out.write(pendingExport);out.flush();}exported=true;log("RESULT","export",exportId,"saved bytes="+bytes);Toast.makeText(this,"Diagnostics saved ("+bytes+" bytes)",Toast.LENGTH_LONG).show();updateTest();}catch(Exception e){log("ERROR","export",exportId,android.util.Log.getStackTraceString(e));Toast.makeText(this,"Export failed",Toast.LENGTH_LONG).show();}finally{pendingExport=null;}}
  @Override protected void onPause(){super.onPause();foreground=false;authorizationEpoch++;invalidateHomeFrame("App backgrounded; physically home and recapture.");stockHomeAt=-1;endAxisTest("Interrupted by background; restart required");localMonitorConfirmed=false;referenceResume=false;stopMonitor("app backgrounded");log("STATE","app",session,"paused");if(cameraOn)stopCamera("app backgrounded");}

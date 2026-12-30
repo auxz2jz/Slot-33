@@ -10,7 +10,7 @@ public class ControlTest {
  static void assertTrue(boolean ok,String name){if(!ok)throw new AssertionError(name);}
  static class Scenario {
   String machine="FlashForge Adventurer III Pro", firmware="v2.0.9", state="READY", mode="READY", target="0";
-  boolean deny=false, failRead=false, failAction=false, failRelease=false, wrongLight=false;boolean changeAfterHome=false,homeSent=false;
+  boolean relativeJog=false,lateJogEndstop=false; int jogSends=0; boolean deny=false, failRead=false, failAction=false, failRelease=false, wrongLight=false;boolean changeAfterHome=false,homeSent=false;
   int led=1; String xyz="X:0 Y:0 Z:0",file="",bytes="0/100",secondXYZ=null; int positionReads=0; boolean trialSent=false, yTrialSent=false, noTrialReference=false; String referenceXYZ=null,endstopText="X-max:0 Y-max:0 Z-max:0",referenceEndstops=null;
   final List<String> commands=Collections.synchronizedList(new ArrayList<>());
   String response(String line){
@@ -22,7 +22,7 @@ public class ControlTest {
    if(line.equals("~M119"))return "Endstop: "+endstopText+"\r\nMachineStatus: "+state+"\r\nMoveMode: "+mode+"\r\nLED: "+led+"\r\nCurrentFile: "+file;
    if(line.equals("~M27"))return "SD printing byte "+bytes;
    if(line.startsWith("~M146")){if(failAction)return "error";if(!wrongLight)led=line.contains("r255")?1:0;return "CMD M146 Received.";}
-   if(line.matches("~G1 [XY]-?[0-9]+\\.[0-9]{3} F60")){String v=line.split(" ")[1];xyz=xyz.replaceFirst(v.substring(0,1)+":[^ ]+",v.substring(0,1)+":"+v.substring(1));return failAction?"error":"CMD G1 Received.";}
+   if(line.matches("~G1 [XYZ]-?[0-9]+\\.[0-9]{3} F60")){String v=line.split(" ")[1],axis=v.substring(0,1);double target=Double.parseDouble(v.substring(1));if(relativeJog){java.util.regex.Matcher m=java.util.regex.Pattern.compile(axis+":[^ ]+").matcher(xyz);if(m.find())target+=Double.parseDouble(m.group().substring(2));}xyz=xyz.replaceFirst(axis+":[^ ]+",axis+":"+String.format(java.util.Locale.US,"%.3f",target));jogSends++;if(lateJogEndstop)endstopText=endstopText.replace(axis+"-max:0",axis+"-max:1");return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 Y0 F60")){xyz=xyz.replaceFirst("Y:[^ ]+","Y:0");return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 X10 F60")){xyz=xyz.replaceFirst("X:[^ ]+","X:10");return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 X20 F60")){trialSent=true;return failAction?"error":"CMD G1 Received.";}
