@@ -10,6 +10,9 @@ final class HomeVerification {
  }
  static final class Window {
   private Telemetry baseline,previous;
+  private final boolean requireAll;
+  Window(){this(false);}
+  Window(boolean requireAll){this.requireAll=requireAll;}
   private int attempts,consecutive;
   private Result terminal;
   private Result result(State s,String reason,XYTrialSequence.HomeFrame f){
@@ -27,8 +30,9 @@ final class HomeVerification {
    if(baseline==null)baseline=t;
    Telemetry old=previous;previous=t;
    if(!Protocol.axisEndstopActive(t,"Z")){consecutive=0;return result(State.WAITING,"Waiting for Z home switch ACTIVE. Keep all axes stopped at physical Home.",null);}
+   if(requireAll&&!HomeAttemptPolicy.allActive(t)){consecutive=0;return result(State.WAITING,"Waiting for all three switches ACTIVE. Stay at physical Home.",null);}
    consecutive++;
-   if(consecutive<2)return result(State.WAITING,"Z home switch ACTIVE • waiting for second stationary READY reading.",null);
+   if(consecutive<2)return result(State.WAITING,(requireAll?"All three home switches ACTIVE":"Z home switch ACTIVE")+" • waiting for second stationary READY reading.",null);
    XYTrialSequence.HomeFrame frame=XYTrialSequence.HomeFrame.capture(old,t);
    if(frame==null)return result(State.REFUSED,XYTrialSequence.homeCaptureBlock(old,t),null);
    return result(State.ACCEPTED,"Two consecutive qualifying stationary READY readings; physical Home reference saved.",frame);
