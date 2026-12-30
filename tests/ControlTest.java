@@ -22,6 +22,7 @@ public class ControlTest {
    if(line.equals("~M119"))return "Endstop: "+endstopText+"\r\nMachineStatus: "+state+"\r\nMoveMode: "+mode+"\r\nLED: "+led+"\r\nCurrentFile: "+file;
    if(line.equals("~M27"))return "SD printing byte "+bytes;
    if(line.startsWith("~M146")){if(failAction)return "error";if(!wrongLight)led=line.contains("r255")?1:0;return "CMD M146 Received.";}
+   if(line.matches("~G1 [XY]-?[0-9]+\\.[0-9]{3} F60")){String v=line.split(" ")[1];xyz=xyz.replaceFirst(v.substring(0,1)+":[^ ]+",v.substring(0,1)+":"+v.substring(1));return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 Y0 F60")){xyz=xyz.replaceFirst("Y:[^ ]+","Y:0");return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 X10 F60")){xyz=xyz.replaceFirst("X:[^ ]+","X:10");return failAction?"error":"CMD G1 Received.";}
    if(line.equals("~G1 X20 F60")){trialSent=true;return failAction?"error":"CMD G1 Received.";}
@@ -30,6 +31,9 @@ public class ControlTest {
    throw new AssertionError("Unexpected wire command "+line);
   }
   Protocol.ControlResult run(Protocol.Operation op,java.util.function.BooleanSupplier permitted)throws Exception{
+   return run(op,permitted,null);
+  }
+  Protocol.ControlResult run(Protocol.Operation op,java.util.function.BooleanSupplier permitted,XYTrialSequence.Plan plan)throws Exception{
    try(ServerSocket server=new ServerSocket(0)){
     Thread mock=new Thread(()->{try(Socket c=server.accept()){BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream()));String line;while((line=r.readLine())!=null){commands.add(line);String ans=response(line);c.getOutputStream().write((ans+"\r\nok\r\n").getBytes(StandardCharsets.UTF_8));c.getOutputStream().flush();if(line.equals("~M602"))break;}}catch(Exception e){throw new RuntimeException(e);}});
     mock.start();try{
@@ -37,7 +41,7 @@ public class ControlTest {
      if(op.guidedTrial()&&!noTrialReference){
       Map<String,String> m=new LinkedHashMap<>();m.put("Session","Control Success V2.1.\nok");m.put("~M115","Machine Type: FlashForge Adventurer III Pro\nFirmware: v2.0.9\nX: 150 Y: 150 Z: 150\nok");m.put("~M105","T0:16/0 B:2/0\nok");m.put("~M114",(referenceXYZ==null?xyz:referenceXYZ)+"\nok");m.put("~M119",Protocol.sanitizeStatusReply("Endstop: "+(referenceEndstops==null?endstopText:referenceEndstops)+"\nMachineStatus: PAUSED\nMoveMode: PAUSED\nCurrentFile: \nok"));m.put("~M27","SD printing byte 0/100\nok");m.put("~M602","Control Release.\nok");ref=new Telemetry(m);
      }
-     return Protocol.control("127.0.0.1",server.getLocalPort(),op,ref,permitted,(k,c,m)->{});
+     return plan==null?Protocol.control("127.0.0.1",server.getLocalPort(),op,ref,permitted,(k,c,m)->{}):Protocol.control("127.0.0.1",server.getLocalPort(),op,plan.prepared,plan,permitted,(k,c,m)->{});
     }finally{mock.join(3000);assertTrue(!mock.isAlive(),"mock socket closed");}
    }
   }
