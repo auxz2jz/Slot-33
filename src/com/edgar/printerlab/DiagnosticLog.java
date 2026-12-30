@@ -13,6 +13,7 @@ final class DiagnosticLog {
  static final String SESSION=UUID.randomUUID().toString();
  static final long ORIGIN=SystemClock.elapsedRealtime();
  static long sequence=0, writeErrors=0;
+ static final EndstopReport.Journal endstopJournal=new EndstopReport.Journal();
  static boolean handlerInstalled=false;
  static synchronized void installCrashHandler(Context c){if(handlerInstalled)return;handlerInstalled=true;Context app=c.getApplicationContext();Thread.UncaughtExceptionHandler old=Thread.getDefaultUncaughtExceptionHandler();Thread.setDefaultUncaughtExceptionHandler((t,e)->{event(app,"process","CRASH","uncaught exception","",android.util.Log.getStackTraceString(e),"",-1);if(old!=null)old.uncaughtException(t,e);});}
  static File segment(Context c,int i){return new File(c.getFilesDir(),i==0?"trace.jsonl":"trace."+i+".jsonl");}
@@ -27,6 +28,8 @@ final class DiagnosticLog {
    SimpleDateFormat sdf=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",Locale.US);sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
    JSONObject e=new JSONObject();e.put("session",SESSION);e.put("sequence",++sequence);e.put("utc",sdf.format(new Date()));e.put("elapsedMs",SystemClock.elapsedRealtime()-ORIGIN);e.put("source",source);e.put("category",category);e.put("action",Protocol.redacted(action));e.put("correlation",cid);e.put("testSession",test);e.put("testStep",step);e.put("app",MainActivity.VERSION);e.put("message",Protocol.redacted(message));
    try(FileOutputStream out=new FileOutputStream(f,true)){out.write((e.toString()+"\n").getBytes(StandardCharsets.UTF_8));}
+   if("USER_ACTION".equals(category)&&"printer address edited".equals(action))endstopJournal.reset();
+   if("ENDSTOP_SAMPLE".equals(category)){String change=endstopJournal.observe(message);if(change!=null)event(c,source,"ENDSTOP_CHANGE","endstop transition",cid,change,test,step);}
   }catch(Exception e){writeErrors++;android.util.Log.e("PrinterLab","diagnostic trace failure",e);}
  }
  static synchronized void append(Context c,JSONObject j)throws Exception{

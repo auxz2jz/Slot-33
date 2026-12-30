@@ -120,6 +120,7 @@ public final class Protocol {
  static boolean ready(Telemetry t){return "READY".equalsIgnoreCase(t.state)&&"READY".equalsIgnoreCase(t.moveMode)&&zero(t.nozzleTarget)&&zero(t.bedTarget);}
  private static void readSuite(Socket s,Map<String,String> results,Observer cb)throws IOException{
   for(String cmd:QUERIES){cb.event("REQUEST",cmd,"control pre/postflight read-only");String r=exchange(s,cmd);results.put(cmd,r);cb.event(accepted(r)?"RESULT":"ERROR",cmd,r);if(!accepted(r))throw new IOException("Incomplete control pre/postflight");}
+  cb.event("ENDSTOP_SAMPLE","endstop snapshot (control suite; release may still be pending)",EndstopReport.sample(new Telemetry(results)));
  }
  private static String motionSignature(Telemetry t){return "state="+t.state+"; move="+t.moveMode+"; XYZ="+t.x+","+t.y+","+t.z+"; endstops="+t.endstops;}
  public static ControlResult control(String host,int port,Operation op,java.util.function.BooleanSupplier permitted,Observer cb)throws IOException{
@@ -166,7 +167,7 @@ public final class Protocol {
       if(!permitted.getAsBoolean())break;
       Map<String,String> sample=new LinkedHashMap<>();
       for(String q:new String[]{"~M119","~M114"}){cb.event("REQUEST",q,"motion observation sample "+(result.motionSamples+1));String v=exchange(s,q);sample.put(q,v);cb.event(accepted(v)?"RESULT":"ERROR",q,v);if(!accepted(v))throw new IOException("Motion sample incomplete");}
-      Telemetry d=new Telemetry(sample);result.motionSamples++;if(central&&!centerPlan.sampleWithinRequest(t,d)){result.samplesConsistent=false;cb.event("ERROR","motion sample mismatch",op.name()+"; "+motionSignature(d));}if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
+      Telemetry d=new Telemetry(sample);cb.event("ENDSTOP_SAMPLE","endstop snapshot (motion observation)",EndstopReport.sample(d));result.motionSamples++;if(central&&!centerPlan.sampleWithinRequest(t,d)){result.samplesConsistent=false;cb.event("ERROR","motion sample mismatch",op.name()+"; "+motionSignature(d));}if(!original.equals(motionSignature(d)))result.reportedMotionChange=true;
       cb.event("RESULT",op.guidedTrial()?(XYTrialSequence.isPlanned(op)?op.name()+" sample":op==Operation.Y_TRIAL?"Y trial sample":"X trial sample"):"home sample","elapsedMs="+((System.nanoTime()-sampleStart)/1_000_000L)+"; "+motionSignature(d)+"; changed="+result.reportedMotionChange);
      }
     }
@@ -185,6 +186,7 @@ public final class Protocol {
   boolean acquired=false;try{cb.event("REQUEST","~M601 S1","session request");String control=exchange(s,"~M601 S1");results.put("Session",control);cb.event("RESULT","~M601 S1",control);acquired=controlGranted(control);if(!acquired)throw new IOException("Control session not acknowledged; no queries sent");
   for(String cmd:QUERIES){cb.event("REQUEST",cmd,"read-only");try{String r=exchange(s,cmd);results.put(cmd,r);cb.event(accepted(r)?"RESULT":"ERROR",cmd,r);if(!accepted(r))break;}catch(IOException e){cb.event("ERROR",cmd,e.getClass().getSimpleName()+": "+e.getMessage());results.put(cmd,"ERROR: "+e.getClass().getSimpleName());break;}}
   }finally{if(acquired){try{cb.event("REQUEST","~M602","release session");String release=exchange(s,"~M602");results.put("~M602",release);cb.event(controlReleased(release)?"RESULT":"ERROR","~M602",release);}catch(IOException e){results.put("~M602","ERROR: "+e.getClass().getSimpleName());cb.event("ERROR","~M602","session release: "+e.getClass().getSimpleName());}}}}
+  cb.event("ENDSTOP_SAMPLE","endstop snapshot (read-only suite)",EndstopReport.sample(new Telemetry(results)));
   return results;
  }
  public static boolean discoveryPacket(byte[] b,int len){return len==140&&b.length>=140&&((b[132]&255)<<8|(b[133]&255))==PORT;}
