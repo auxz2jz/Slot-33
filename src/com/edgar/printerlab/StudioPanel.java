@@ -22,9 +22,10 @@ final class StudioPanel {
  JSONArray history,tests,maintenance;
  Entry selected,exporting; Bitmap snapshot;
  Spinner filePicker,materialPicker,platePicker,nozzlePicker; TextView filesInfo,jobStatus,thermalStatus,holdStatus,fanStatus,workshopStatus,costStatus,testStatus;
- TextView dashStatus,jobProgress,filamentStatus; ProgressBar progressBar; ImageView fileThumb; String previewedId="";
+ TextView dashStatus,jobProgress,filamentStatus,diagnosisStatus; ProgressBar progressBar; ImageView fileThumb; String previewedId="";
  Button uploadBtn,startBtn,fileConfirmBtn,removeBtn,exportBtn,importBtn,pauseBtn,resumeBtn,cancelBtn,armBtn,bedTestBtn,nozzleTestBtn,bedSetBtn,nozzleSetBtn,bedOffBtn,nozzleOffBtn,fanOn,fanOff,recoverBtn,qualBedBtn,qualNozzleBtn;
- EditText ambientField,bedField,nozzleField,gramsField,priceField,remainingField;
+ EditText ambientField,bedField,nozzleField,gramsField,priceField,remainingField,screenBedField,screenNozzleField,measuredBedField;
+ Button printRecoverBtn,heatRecoverBtn,diagnosisBtn; String coldDiagnosis="Not yet recorded";
  boolean thermalArmed=false,nozzleQualified=false,bedQualified=false,bedTrial=false,nozzleTrial=false,localBusy=false,restoringPicker=false;
  double baselineBed=Double.NaN,baselineNozzle=Double.NaN;
  String lastResult="No new operation",fanObservation="Not observed",lastJobState="",hold="";
@@ -52,9 +53,9 @@ final class StudioPanel {
  JSONArray array(String key){try{return new JSONArray(prefs.getString(key,"[]"));}catch(Exception e){m.log("ERROR",key,"","saved data invalid; using empty view");return new JSONArray();}}
  void append(JSONArray a,String key,JSONObject o){a.put(o);if(!prefs.edit().putString(key,a.toString()).commit())m.log("ERROR",key,"","save not confirmed");}
  static class Entry{
-  String id,name,remote="",host="";long size;boolean saved=false,compatible=false;
-  Entry(JSONObject j){id=j.optString("id");name=j.optString("name","Print file");size=j.optLong("size");remote=j.optString("remote");host=j.optString("host");saved=j.optBoolean("saved");compatible=j.optBoolean("compatible");}
-  JSONObject json()throws JSONException{return new JSONObject().put("id",id).put("name",name).put("size",size).put("remote",remote).put("host",host).put("saved",saved).put("compatible",compatible);}
+  String id,name,remote="",host="";long size;boolean saved=false,compatible=false,transferOnly=false;
+  Entry(JSONObject j){id=j.optString("id");name=j.optString("name","Print file");size=j.optLong("size");remote=j.optString("remote");host=j.optString("host");saved=j.optBoolean("saved");compatible=j.optBoolean("compatible");transferOnly=j.optBoolean("transferOnly");}
+  JSONObject json()throws JSONException{return new JSONObject().put("id",id).put("name",name).put("size",size).put("remote",remote).put("host",host).put("saved",saved).put("compatible",compatible).put("transferOnly",transferOnly);}
  }
  File dir(){File f=new File(m.getFilesDir(),"print-library040");if(!f.exists())f.mkdirs();return f;}
  File body(Entry e){if(e==null||!e.id.matches("[0-9a-f]{16}"))throw new IllegalArgumentException();return new File(dir(),e.id+".bin");}
@@ -83,6 +84,7 @@ final class StudioPanel {
   LinearLayout live=m.card(root,"Print job");jobStatus=m.label("No current reading",15,m.ACCENT);m.add(live,jobStatus,6);
   progressBar=new ProgressBar(m,null,android.R.attr.progressBarStyleHorizontal);progressBar.setMax(100);m.add(live,progressBar,5);
   jobProgress=m.label("Progress unavailable",13,m.MUTED);m.add(live,jobProgress,5);
+  printRecoverBtn=action(live,"Verify cool / clear prior operation hold",()->recover());
   pauseBtn=action(live,"Pause active print",()->confirm(StudioPolicy.Request.simple(StudioPolicy.Kind.PAUSE),null));
   resumeBtn=action(live,"Resume paused print",()->confirm(StudioPolicy.Request.simple(StudioPolicy.Kind.RESUME),null));
   cancelBtn=action(live,"Cancel active print",()->confirm(StudioPolicy.Request.simple(StudioPolicy.Kind.CANCEL),null));
@@ -104,7 +106,15 @@ final class StudioPanel {
   LinearLayout c=m.card(root,"Temperature control");
   thermalStatus=m.label("Connect for readings.",14,m.ACCENT);m.add(c,thermalStatus,6);
   help(c,"Supervised test only. Independent room temperature 15–30°C, fully assembled dry printer, cold sensors agree within 5°C. Never leave heat unattended. Keep power switch within reach.");
-  ambientField=numeric(c,"Measured room °C","");armBtn=action(c,"Verify cold sensors (read only)",()->armThermal());
+  ambientField=numeric(c,"Measured room °C","");
+  help(c,"Cold bed diagnosis (read only): enter current touchscreen Celsius values. Optional contact thermometer reading on the COLD plate. No offsets or heater commands are sent.");
+  screenNozzleField=numeric(c,"Touchscreen nozzle °C","");
+  screenBedField=numeric(c,"Touchscreen bed °C","");
+  measuredBedField=numeric(c,"Independent cold plate °C (optional)","");
+  diagnosisBtn=action(c,"Record cold sensor diagnosis",()->diagnoseCold());
+  diagnosisStatus=m.label("Compare network readings to printer touchscreen and room before heating.",13,m.MUTED);m.add(c,diagnosisStatus,5);
+  heatRecoverBtn=action(c,"Verify cool / clear prior operation hold",()->recover());
+  armBtn=action(c,"Verify cold sensors (read only)",()->armThermal());
   nozzleTestBtn=action(c,"Test nozzle at 45°C",()->confirm(StudioPolicy.Request.heat(StudioPolicy.Kind.NOZZLE,45),null));
   qualNozzleBtn=action(c,"Confirm nozzle warm test",()->qualify(true));
   bedTestBtn=action(c,"Test bed at 35°C",()->confirm(StudioPolicy.Request.heat(StudioPolicy.Kind.BED,35),null));
@@ -160,7 +170,7 @@ final class StudioPanel {
  }
  void guide(String title,String message){m.log("USER_ACTION","maintenance guide","","opened "+title);AlertDialog d=m.new TracedBuilder().setTitle(title).setMessage(message).setPositiveButton("Close",null).create();m.showTracked(d);}
  void populatePicker(){if(filePicker==null)return;restoringPicker=true;String[] names=new String[files.size()];int pos=0;for(int i=0;i<files.size();i++){Entry f=files.get(i);names[i]=f.name;if(f.id.equals(fileSelectionId))pos=i;}filePicker.setAdapter(new ArrayAdapter<>(m,android.R.layout.simple_spinner_dropdown_item,names));if(files.size()>0){selected=files.get(pos);filePicker.setSelection(pos);}else selected=null;restoringPicker=false;showThumb();refresh();}
- boolean canStart(Entry e){return e!=null&&e.saved&&e.id.equals(physicalConfirmedId)&&e.host.equals(m.settings.getString("host",""))&&StudioPolicy.safeRemote(e.remote)&&thermalArmed&&StudioPolicy.ambient(m.telemetry,armedRoom)&&!held();}
+ boolean canStart(Entry e){return e!=null&&!e.transferOnly&&e.saved&&e.id.equals(physicalConfirmedId)&&e.host.equals(m.settings.getString("host",""))&&StudioPolicy.safeRemote(e.remote)&&thermalArmed&&StudioPolicy.ambient(m.telemetry,armedRoom)&&!held();}
  double armedRoom=Double.NaN;
  boolean sameHoldHost(){return !held()||prefs.getString("studioHoldHost040","").equals(m.settings.getString("host",""));}
  String blocked(StudioPolicy.Request r,Entry e){
@@ -177,6 +187,12 @@ final class StudioPanel {
   return StudioPolicy.block(r,m.telemetry,true,thermalArmed,nozzleQualified,bedQualified);
  }
  void confirm(StudioPolicy.Request r,Entry e){
+  // An already OFF target is a read-only result, not a new heater transaction.
+  // Never clear an existing uncertain hold here; paired physical recovery is required.
+  if(r.heating()&&r.value==0&&free()&&fresh()&&sameHoldHost()&&StudioPolicy.readyNoJob(m.telemetry)&&StudioPolicy.targetMatches(r,m.telemetry)&&!hold.equals("HEAT_UNCERTAIN")){
+   lastResult=r.kind+" target already OFF (reported). No command sent. "+(held()?"Use Verify cool / clear prior hold after observing actual cooldown.":"No new operation hold created.");
+   m.log("RESULT","already OFF","",lastResult);m.toast(lastResult);refresh();return;
+  }
   String why=blocked(r,e);m.log("USER_ACTION","studio "+r.kind,"",r.description()+"; "+(why.isEmpty()?"eligible":why));
   if(!why.isEmpty()){m.toast(why);return;}
   String ip=m.target();if(ip==null)return;long epoch=m.authorizationEpoch;boolean was=m.monitoring;
@@ -184,7 +200,7 @@ final class StudioPanel {
   String msg=r.description()+". You must be beside the SAME assembled printer, with FlashPrint disconnected and hands clear. Keep the printer power switch accessible. No automatic retries. ";
   if(r.kind==StudioPolicy.Kind.START)msg+="M23 may begin printing immediately. Confirm the file/size on the printer and that it was sliced for the exact machine, nozzle and material; clear the bed and check filament. Stay present throughout the test.";
   else if(r.heating())msg+="Confirm measured temperatures and supervise the printer. If reading or heat response is abnormal, stop with the touchscreen or power switch. OFF requests are not proof of cooldown.";
-  else if(r.kind==StudioPolicy.Kind.UPLOAD)msg+="Transfer only; check the unique stored file on the printer before any start. A failed transfer may leave an incomplete file; do not print it.";
+  else if(r.kind==StudioPolicy.Kind.UPLOAD)msg+=(e!=null&&e.transferOnly?"UPLOAD TEST FIXTURE — never select Print on the touchscreen. ":"")+"Transfer only; check the unique stored file on the printer before any start. A failed transfer may leave an incomplete file; do not print it.";
   else if(r.kind==StudioPolicy.Kind.CANCEL)msg+="Cancel is irreversible and may move axes. Verify that the actual active job is the one you intend to cancel.";
   else if(r.job())msg+="Confirm the active or paused file on the printer physically. Progress is not proof of motion stopped.";
   else msg+="Verify the actual fan response visually/audibly while printer is cool.";
@@ -219,8 +235,22 @@ final class StudioPanel {
    });
   });
  }
- void armThermal(){double room=value(ambientField);if(!free()||!fresh()||!StudioPolicy.ambient(m.telemetry,room)||held()&&!hold.equals("HEAT")){m.log("WARNING","thermal sensor check","","refused; room range/sensor/status/hold mismatch");m.toast("Room and both cold readings must agree within 5°C (15–30°C room), idle and targets OFF.");return;}
-  AlertDialog d=m.new TracedBuilder().setTitle("Independent sensor check").setMessage("Confirm room temperature was independently measured, both cold readings match the printer touchscreen, no condensation or damage, nozzle and bed clear. Stay beside printer. This enables only supervised low-temperature tests initially.").setPositiveButton("Confirm cold readings",(dd,w)->{if(!fresh()||!StudioPolicy.ambient(m.telemetry,room))return;thermalArmed=true;armedRoom=room;baselineBed=StudioPolicy.number(m.telemetry.bed);baselineNozzle=StudioPolicy.number(m.telemetry.nozzle);prefs.edit().putBoolean("studioEvidence.cold",true).apply();m.log("TEST_RESULT","cold sensor validation","","room="+room+"; cold nozzle="+baselineNozzle+"; bed="+baselineBed+"; operator confirmed");refresh();}).setNegativeButton("Cancel",null).create();m.showTracked(d);
+ void diagnoseCold(){
+  if(!free()||!fresh()){m.toast("Connect; wait for fresh telemetry. No heater command sent.");return;}
+  double room=value(ambientField),sn=value(screenNozzleField),sb=value(screenBedField),mb=value(measuredBedField);
+  coldDiagnosis=ColdSensorDiagnosis.evaluate(m.telemetry,room,sn,sb,mb);
+  m.log("TEST_RESULT","cold sensor diagnosis","","room="+room+"; touchscreen nozzle="+sn+"; touchscreen bed="+sb+"; independent bed="+mb+"; reported="+m.telemetry.summary()+"; result="+coldDiagnosis);
+  try{JSONObject record=new JSONObject().put("roomC",Double.isFinite(room)?room:JSONObject.NULL).put("screenNozzleC",Double.isFinite(sn)?sn:JSONObject.NULL).put("screenBedC",Double.isFinite(sb)?sb:JSONObject.NULL).put("independentBedC",Double.isFinite(mb)?mb:JSONObject.NULL).put("reported",m.telemetry.summary()).put("result",coldDiagnosis).put("time",System.currentTimeMillis());prefs.edit().putString("coldDiagnosis042",record.toString()).apply();}catch(Exception x){m.log("ERROR","cold sensor diagnosis","","record save failed");}
+  diagnosisStatus.setText(coldDiagnosis);m.toast(coldDiagnosis);refresh();
+ }
+ boolean coldEnteredAgreement(){
+  if(m.telemetry==null)return false;
+  double b=StudioPolicy.number(m.telemetry.bed),n=StudioPolicy.number(m.telemetry.nozzle);
+  double sb=value(screenBedField),sn=value(screenNozzleField),mb=value(measuredBedField);
+  return (!Double.isFinite(sb)||Math.abs(sb-b)<=2)&&(!Double.isFinite(sn)||Math.abs(sn-n)<=2)&&(!Double.isFinite(mb)||Math.abs(mb-b)<=5);
+ }
+ void armThermal(){double room=value(ambientField);if(!free()||!fresh()||!StudioPolicy.ambient(m.telemetry,room)||!coldEnteredAgreement()||held()&&!hold.equals("HEAT")){m.log("WARNING","thermal sensor check","","refused; room range/sensor/status/hold mismatch");m.toast("Cold verification refused: room "+room+"°C; "+(m.telemetry==null?"no reading":"nozzle "+m.telemetry.nozzle+"°C, bed "+m.telemetry.bed+"°C")+". Wait for acclimation and record cold sensor diagnosis. Do not heat on inconsistent readings.");return;}
+  AlertDialog d=m.new TracedBuilder().setTitle("Independent sensor check").setMessage("Confirm room temperature was independently measured, both cold readings match the printer touchscreen, no condensation or damage, nozzle and bed clear. Stay beside printer. This enables only supervised low-temperature tests initially.").setPositiveButton("Confirm cold readings",(dd,w)->{if(!fresh()||!StudioPolicy.ambient(m.telemetry,room)||!coldEnteredAgreement())return;thermalArmed=true;armedRoom=room;baselineBed=StudioPolicy.number(m.telemetry.bed);baselineNozzle=StudioPolicy.number(m.telemetry.nozzle);prefs.edit().putBoolean("studioEvidence.cold",true).apply();m.log("TEST_RESULT","cold sensor validation","","room="+room+"; cold nozzle="+baselineNozzle+"; bed="+baselineBed+"; operator confirmed");refresh();}).setNegativeButton("Cancel",null).create();m.showTracked(d);
  }
  boolean warmEvidence(boolean nozzle){int target=nozzle?45:35;double actual=m.telemetry==null?Double.NaN:StudioPolicy.number(nozzle?m.telemetry.nozzle:m.telemetry.bed);double base=nozzle?baselineNozzle:baselineBed;return thermalArmed&&(nozzle?nozzleTrial:bedTrial)&&fresh()&&StudioPolicy.targetMatches(StudioPolicy.Request.heat(nozzle?StudioPolicy.Kind.NOZZLE:StudioPolicy.Kind.BED,target),m.telemetry)&&Double.isFinite(base)&&actual>=base+3&&Math.abs(actual-target)<=5;}
  void qualify(boolean nozzle){double actual=m.telemetry==null?Double.NaN:StudioPolicy.number(nozzle?m.telemetry.nozzle:m.telemetry.bed);
@@ -250,11 +280,11 @@ final class StudioPanel {
  byte[] readLimited(InputStream in)throws IOException{if(in==null)throw new IOException("Missing stream");try(InputStream i=in;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=i.read(b))!=-1){if(out.size()+n>StudioPolicy.MAX_FILE)throw new IOException("Size limit");out.write(b,0,n);}return out.toByteArray();}}
  void importResult(Uri uri){
   localBusy=true;refresh();String cid=UUID.randomUUID().toString();
-  local.execute(()->{File output=null;try{String name=displayName(uri);if(!PrintFileInspector.extensionAllowed(name))throw new IOException("Unsupported extension");byte[] bytes=readLimited(m.getContentResolver().openInputStream(uri));boolean good=PrintFileInspector.compatible(name,bytes);String id=UUID.randomUUID().toString().replace("-","").substring(0,16);Entry e=new Entry(new JSONObject().put("id",id).put("name",name).put("size",bytes.length).put("compatible",good));output=body(e);try(FileOutputStream out=new FileOutputStream(output)){out.write(bytes);out.getFD().sync();}m.log("RESULT","import print file",cid,"bytes="+bytes.length+"; format="+PrintFileInspector.extension(name)+"; recognized="+good);m.main.post(()->{if(m.isDestroyed())return;files.add(e);fileSelectionId=id;if(!saveFiles()){files.remove(e);body(e).delete();m.toast("File metadata not saved.");}else prefs.edit().putBoolean("studioEvidence.import",true).apply();localBusy=false;populatePicker();m.toast(good?"File imported":"File imported for review only; format unrecognized");});}catch(Exception x){if(output!=null)output.delete();m.log("ERROR","import print file",cid,x.getClass().getSimpleName()+"; no private name or URI");m.main.post(()->{if(!m.isDestroyed()){localBusy=false;refresh();m.toast("Import failed: use .gx, .g or .gcode (max 25 MB).");}});}});
+  local.execute(()->{File output=null;try{String name=displayName(uri);if(!PrintFileInspector.extensionAllowed(name))throw new IOException("Unsupported extension");byte[] bytes=readLimited(m.getContentResolver().openInputStream(uri));boolean good=PrintFileInspector.compatible(name,bytes);String id=UUID.randomUUID().toString().replace("-","").substring(0,16);Entry e=new Entry(new JSONObject().put("id",id).put("name",name).put("size",bytes.length).put("compatible",good).put("transferOnly",PrintFileInspector.transferOnly(bytes)));output=body(e);try(FileOutputStream out=new FileOutputStream(output)){out.write(bytes);out.getFD().sync();}m.log("RESULT","import print file",cid,"bytes="+bytes.length+"; format="+PrintFileInspector.extension(name)+"; recognized="+good);m.main.post(()->{if(m.isDestroyed())return;files.add(e);fileSelectionId=id;if(!saveFiles()){files.remove(e);body(e).delete();m.toast("File metadata not saved.");}else prefs.edit().putBoolean("studioEvidence.import",true).apply();localBusy=false;populatePicker();m.toast(good?"File imported":"File imported for review only; format unrecognized");});}catch(Exception x){if(output!=null)output.delete();m.log("ERROR","import print file",cid,x.getClass().getSimpleName()+"; no private name or URI");m.main.post(()->{if(!m.isDestroyed()){localBusy=false;refresh();m.toast("Import failed: use .gx, .g or .gcode (max 25 MB).");}});}});
  }
  void exportFile(){if(selected==null||localBusy)return;exporting=selected;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/octet-stream");i.putExtra(Intent.EXTRA_TITLE,selected.name);m.log("REQUEST","export print file","","picker opened; bytes="+selected.size);m.startActivityForResult(i,EXPORT_FILE);}
  void removeFile(){Entry f=selected;if(f==null||localBusy)return;AlertDialog d=m.new TracedBuilder().setTitle("Remove local file?").setMessage("Remove the selected copy from this phone only? Printer storage and the original file will not be changed.").setPositiveButton("Remove local copy",(dd,w)->{int index=files.indexOf(f);if(index<0)return;files.remove(index);if(saveFiles()){boolean deleted=body(f).delete();m.log("RESULT","remove local file","","metadata removed; bytesDeleted="+deleted);physicalConfirmedId="";fileSelectionId="";populatePicker();}else{files.add(index,f);m.toast("Could not save deletion");}}).setNegativeButton("Cancel",null).create();m.showTracked(d);}
- void upload(){Entry e=selected;if(e==null||!e.compatible||localBusy||!fresh()||!free()||held())return;localBusy=true;refresh();String remote="PL_"+UUID.randomUUID().toString().replace("-","").substring(0,16)+"."+PrintFileInspector.extension(e.name);local.execute(()->{try{byte[] bytes=readLimited(new FileInputStream(body(e)));if(bytes.length!=e.size||!PrintFileInspector.compatible(e.name,bytes))throw new IOException("File no longer valid");m.main.post(()->{if(!m.isDestroyed()){localBusy=false;refresh();if(selected==e)confirm(StudioPolicy.Request.upload(remote,bytes),e);}});}catch(Exception x){m.log("ERROR","prepare upload","","file read failed");m.main.post(()->{if(!m.isDestroyed()){localBusy=false;refresh();m.toast("Cannot read selected file");}});}});}
+ void upload(){Entry e=selected;if(e==null||!e.compatible||localBusy||!fresh()||!free()||held())return;localBusy=true;refresh();String token=UUID.randomUUID().toString().replace("-","").substring(0,16);local.execute(()->{try{byte[] bytes=readLimited(new FileInputStream(body(e)));if(bytes.length!=e.size||!PrintFileInspector.compatible(e.name,bytes))throw new IOException("File no longer valid");boolean transferOnly=PrintFileInspector.transferOnly(bytes);String remote=(transferOnly?"PL_TEST_":"PL_")+token+"."+PrintFileInspector.extension(e.name);m.main.post(()->{if(!m.isDestroyed()){localBusy=false;refresh();if(selected==e){e.transferOnly=transferOnly;saveFiles();confirm(StudioPolicy.Request.upload(remote,bytes),e);}}});}catch(Exception x){m.log("ERROR","prepare upload","","file read failed");m.main.post(()->{if(!m.isDestroyed()){localBusy=false;refresh();m.toast("Cannot read selected file");}});}});}
  void confirmStored(){Entry e=selected;if(e==null||!e.saved||!e.host.equals(prefs.getString("host",""))||!fresh()||!free()||held())return;
   // Display the local file name privately; do not use a traced label or traced dialog message for it.
   AlertDialog d=new AlertDialog.Builder(m).setTitle("Inspect printer storage").setMessage("On the printer touchscreen, confirm the file "+e.remote+" exists and the size/preview is correct. Do not select Print yet. Was this exact file saved intact?").setPositiveButton("File confirmed",(dd,w)->{if(selected==e&&fresh()){physicalConfirmedId=e.id;m.log("TEST_RESULT","stored file","","operator confirmed generated file and size/preview; bytes="+e.size);refresh();}}).setNegativeButton("Not confirmed",(dd,w)->m.log("TEST_RESULT","stored file","","not confirmed")).create();m.showTracked(d);
@@ -306,7 +336,7 @@ final class StudioPanel {
   if(dashStatus!=null)dashStatus.setText((current?"Connected • "+t.state:"Waiting for fresh status")+(held()?" • "+hold+" operation hold: see Testing":"")+"\n"+lastResult);
   if(jobStatus!=null){jobStatus.setText(current?(StudioPolicy.jobActive(t)?"Printing":StudioPolicy.jobPaused(t)?"Print paused":StudioPolicy.readyNoJob(t)?"Ready • no print file":"State: "+t.state+" • file evidence "+(t.currentFileKnown?(t.currentFileEmpty?"empty":"present"):"unknown")):"No fresh job reading");jobProgress.setText(current?t.progress:"Progress unavailable");int percent=0;if(current){java.util.regex.Matcher x=java.util.regex.Pattern.compile("([0-9]+(?:\\.[0-9]+)?)%").matcher(t.progress);if(x.find())percent=(int)Math.min(100,StudioPolicy.number(x.group(1)));}progressBar.setProgress(percent);}
   if(current){String state=t.state+"; "+(t.currentFileEmpty?"EMPTY":t.currentFileKnown?"PRESENT":"UNKNOWN");if(!state.equals(lastJobState)){m.log("STATE","job transition","","previous="+lastJobState+"; now="+state);if((lastJobState.startsWith("PRINTING")||lastJobState.startsWith("BUILDING")||lastJobState.startsWith("PAUSED; PRESENT"))&&StudioPolicy.readyNoJob(t))recordHistory("Job state changed","Printer now reports READY / EMPTY; physical success not inferred.");lastJobState=state;}}
-  if(filesInfo!=null){Entry e=selected;filesInfo.setText(e==null?"No local file selected":e.name+"\n"+e.size+" bytes • "+(e.compatible?"Recognized format; verify slicing":"Unsupported content; export only")+(e.saved?"\nStored candidate: "+e.remote+(e.id.equals(physicalConfirmedId)?" • physically confirmed":" • confirmation required"):"\nNot uploaded"));}
+  if(filesInfo!=null){Entry e=selected;filesInfo.setText(e==null?"No local file selected":e.name+"\n"+e.size+" bytes • "+(e.transferOnly?"UPLOAD TEST ONLY — printing disabled":e.compatible?"Recognized format; verify slicing":"Unsupported content; export only")+(e.saved?"\nStored candidate: "+e.remote+(e.id.equals(physicalConfirmedId)?" • physically confirmed":" • confirmation required"):"\nNot uploaded"));}
   enable(importBtn,!localBusy&&!m.busy);enable(exportBtn,selected!=null&&!localBusy&&!m.busy);enable(removeBtn,selected!=null&&!localBusy&&!m.busy);enable(uploadBtn,idle&&!m.jogFault&&!held()&&selected!=null&&selected.compatible);enable(fileConfirmBtn,available&&!held()&&selected!=null&&selected.saved&&selected.host.equals(prefs.getString("host","")));enable(startBtn,idle&&!m.jogFault&&canStart(selected));
   enable(pauseBtn,available&&validHold&&!hold.startsWith("HEAT")&&!hold.equals("TRANSFER")&&!hold.equals("JOB_UNCERTAIN")&&StudioPolicy.jobActive(t));enable(resumeBtn,available&&validHold&&!hold.startsWith("HEAT")&&!hold.equals("TRANSFER")&&!hold.equals("JOB_UNCERTAIN")&&StudioPolicy.jobPaused(t));enable(cancelBtn,available&&validHold&&!hold.startsWith("HEAT")&&!hold.equals("TRANSFER")&&(StudioPolicy.jobActive(t)||StudioPolicy.jobPaused(t)));
   boolean thermal=available&&validHold&&StudioPolicy.readyNoJob(t)&&!hold.startsWith("JOB")&&!hold.equals("TRANSFER");
@@ -315,11 +345,11 @@ final class StudioPanel {
   enable(armBtn,heatEligible&&StudioPolicy.cool(t));enable(nozzleTestBtn,heatEligible&&thermalArmed);enable(bedTestBtn,heatEligible&&thermalArmed);enable(nozzleSetBtn,heatEligible&&thermalArmed);enable(bedSetBtn,heatEligible&&thermalArmed);enable(nozzleOffBtn,thermal);enable(bedOffBtn,thermal);enable(qualNozzleBtn,thermal&&nozzleTrial);enable(qualBedBtn,thermal&&bedTrial);enable(fanOn,idle&&!held());enable(fanOff,idle&&!held());
   if(fanStatus!=null)fanStatus.setText(fanObservation);
   if(filamentStatus!=null)filamentStatus.setText("Firmware filament status: "+(current&&!t.filament.equals("—")?t.filament+" (reported only)":"not reported / unknown"));
-  if(holdStatus!=null)holdStatus.setText(held()?"Hold: "+hold+" • "+lastResult:"No studio hold • "+lastResult);enable(recoverBtn,available&&held()&&validHold);
+  if(holdStatus!=null)holdStatus.setText(held()?"Hold: "+hold+" • "+lastResult:"No studio hold • "+lastResult);enable(recoverBtn,available&&held()&&validHold);enable(printRecoverBtn,available&&held()&&validHold);enable(heatRecoverBtn,available&&held()&&validHold);enable(diagnosisBtn,available&&StudioPolicy.readyNoJob(t)&&StudioPolicy.cool(t));
  }
  JSONObject diagnostics()throws JSONException{
-  JSONObject j=new JSONObject();j.put("hold",hold).put("thermalArmed",thermalArmed).put("coldNozzleBaseline",Double.isFinite(baselineNozzle)?baselineNozzle:JSONObject.NULL).put("coldBedBaseline",Double.isFinite(baselineBed)?baselineBed:JSONObject.NULL).put("nozzleQualified",nozzleQualified).put("bedQualified",bedQualified).put("lastResult",lastResult).put("fanObservation",fanObservation).put("jobHistory",history).put("fullAcceptanceTests",tests).put("maintenance",maintenance);
-  JSONArray safeFiles=new JSONArray();for(Entry e:files)safeFiles.put(new JSONObject().put("bytes",e.size).put("extension",PrintFileInspector.extension(e.name)).put("recognized",e.compatible).put("savedCandidate",e.saved).put("selected",e==selected));j.put("localFileLibrary",safeFiles);
+  JSONObject j=new JSONObject();j.put("coldSensorDiagnosis",prefs.getString("coldDiagnosis042",""));j.put("hold",hold).put("thermalArmed",thermalArmed).put("coldNozzleBaseline",Double.isFinite(baselineNozzle)?baselineNozzle:JSONObject.NULL).put("coldBedBaseline",Double.isFinite(baselineBed)?baselineBed:JSONObject.NULL).put("nozzleQualified",nozzleQualified).put("bedQualified",bedQualified).put("lastResult",lastResult).put("fanObservation",fanObservation).put("jobHistory",history).put("fullAcceptanceTests",tests).put("maintenance",maintenance);
+  JSONArray safeFiles=new JSONArray();for(Entry e:files)safeFiles.put(new JSONObject().put("bytes",e.size).put("extension",PrintFileInspector.extension(e.name)).put("recognized",e.compatible).put("transferOnly",e.transferOnly).put("savedCandidate",e.saved).put("selected",e==selected));j.put("localFileLibrary",safeFiles);
   j.put("materialIndex",prefs.getInt("studioMaterial",0)).put("remainingGrams",prefs.getString("studioRemaining","")).put("pricePerKg",prefs.getString("studioPrice","")).put("estimatedGrams",prefs.getString("studioGrams","")).put("plateIndex",prefs.getInt("studioPlate",0)).put("nozzleIndex",prefs.getInt("studioNozzle",0));JSONObject acc=new JSONObject();for(String f:new String[]{"Camera installed","Filament sensor installed","External spool holder","Air filter installed","Enclosure / door inspected"})acc.put(f,prefs.getBoolean("accessory."+f,false));j.put("accessories",acc);return j;
  }
 }

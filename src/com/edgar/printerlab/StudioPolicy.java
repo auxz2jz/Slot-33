@@ -19,10 +19,11 @@ final class StudioPolicy {
   String description(){return kind.name()+(heating()?" target="+value+" C":kind==Kind.UPLOAD?" bytes="+(file==null?0:file.length):"");}
  }
  static boolean safeRemote(String name){return name!=null&&name.matches("PL_[0-9a-f]{16}\\.(gx|g|gcode)");}
+ static boolean transferName(String name){return name!=null&&name.matches("PL_TEST_[0-9a-f]{16}\\.(gx|g|gcode)");}
  static boolean requestValid(Request r){if(r==null||r.kind==null)return false;switch(r.kind){
  case NOZZLE:return r.value==0||r.value>=TEST_NOZZLE&&r.value<=MAX_NOZZLE;
  case BED:return r.value==0||r.value>=TEST_BED&&r.value<=MAX_BED;
- case UPLOAD:return safeRemote(r.remote)&&r.file!=null&&r.file.length>0&&r.file.length<=MAX_FILE&&PrintFileInspector.compatible(r.remote,r.file);
+ case UPLOAD:return r.file!=null&&r.file.length>0&&r.file.length<=MAX_FILE&&PrintFileInspector.compatible(r.remote,r.file)&&(PrintFileInspector.transferOnly(r.file)?transferName(r.remote):safeRemote(r.remote));
  case START:return safeRemote(r.remote)&&r.value>0&&r.value<=MAX_FILE;
  default:return true;}}
  static double number(String v){try{double n=Double.parseDouble(v);return Double.isFinite(n)?n:Double.NaN;}catch(Exception e){return Double.NaN;}}

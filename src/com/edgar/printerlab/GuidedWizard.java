@@ -10,7 +10,7 @@ import java.util.*;
 /** Persistent operator-led workflow; never sends a command on navigation or verdict. */
 final class GuidedWizard {
  final MainActivity m; final SharedPreferences prefs;
- final String KEY="wizard041";
+ final String KEY="wizard042";
  JSONArray history=new JSONArray(); JSONObject attempt; int index; String run;
  TextView title, instructions, expected, status, snapshot, results; Button begin, verdict, banner; LinearLayout panel;
  GuidedWizard(MainActivity m){this.m=m;prefs=m.settings;run=prefs.getString(KEY+"Run",UUID.randomUUID().toString());index=Math.max(0,Math.min(WizardCatalog.STEPS.length-1,prefs.getInt(KEY+"Index",0)));
@@ -26,7 +26,7 @@ final class GuidedWizard {
  }
  void buildBanner(LinearLayout root){banner=m.button(root,"Current guided test",()->showCurrent());banner.setTextSize(12);banner.setVisibility(View.GONE);banner.setMinHeight(m.dp(38));banner.setMinimumHeight(m.dp(38));refresh();}
  void build(LinearLayout root){
-  panel=m.card(root,"Guided testing wizard");
+  panel=m.card(root,"Remaining guided tests");m.add(panel,m.label("23 passed tests from v0.4.1 archived. Only unfinished tests and a new cold-bed diagnostic appear here. Printer features remain available.",13,m.MUTED),5);
   status=m.label("",13,m.ACCENT);m.add(panel,status,4);title=m.label("",20,m.FG);title.setTypeface(null,1);m.add(panel,title,8);
   instructions=m.label("",15,m.FG);m.add(panel,instructions,8);expected=m.label("",14,m.ACCENT);m.add(panel,expected,8);
   snapshot=m.label("",12,m.MUTED);m.add(panel,snapshot,8);
@@ -103,5 +103,6 @@ final class GuidedWizard {
   for(int i=0;i<size();i++)if("Not tested".equals(outcome(i))){index=i;persist();refresh();return;}
   m.toast("All tests recorded; export diagnostics.");
  }
- JSONObject diagnostics()throws JSONException{return new JSONObject().put("run",run).put("currentIndex",index).put("stepCount",size()).put("history",history).put("inProgress",attempt==null?JSONObject.NULL:attempt).put("sampleRetention","First 16 and most recent 48 foreground samples per attempt; full journal tagged by step and attempt within rolling log retention.");}
+ JSONArray priorHistory(){try{return new JSONArray(prefs.getString("wizard041History","[]"));}catch(Exception e){return new JSONArray();}}
+ JSONObject diagnostics()throws JSONException{return new JSONObject().put("archivedPassIds041",new JSONArray(java.util.Arrays.asList(WizardCatalog.PASSED_041))).put("prior041History",priorHistory()).put("run",run).put("currentIndex",index).put("stepCount",size()).put("history",history).put("inProgress",attempt==null?JSONObject.NULL:attempt).put("sampleRetention","First 16 and most recent 48 foreground samples per attempt; full journal tagged by step and attempt within rolling log retention.");}
 }

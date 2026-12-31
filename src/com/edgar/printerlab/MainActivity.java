@@ -3,7 +3,7 @@ import android.app.*;import android.os.*;import android.content.*;import android
 import org.json.*;import java.io.*;import java.net.*;import java.nio.charset.StandardCharsets;import java.text.SimpleDateFormat;import java.util.*;import java.util.concurrent.*;
 
 public class MainActivity extends Activity {
- static final String VERSION="0.4.1";
+ static final String VERSION="0.4.2";
  StudioPanel studio; GuidedWizard wizard; ScrollView studioScroll; LinearLayout[] pages=new LinearLayout[7]; Button[] pageButtons=new Button[7]; int selectedPage=0;
  final String[] pageNames={"Dashboard","Move","Print","Heat/Fan","Camera","Workshop","Testing"};
  boolean studioHeld(){return studio!=null&&studio.held();}
