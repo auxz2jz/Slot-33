@@ -5,7 +5,7 @@ import java.util.regex.*;
 
 /** Immutable snapshot produced only from the current acknowledged read-only suite. */
 public final class Telemetry {
- public final String machine,firmware,volume,state,moveMode,led,endstops,x,y,z,nozzle,nozzleTarget,bed,bedTarget,progress;
+ public final String machine,firmware,volume,state,moveMode,led,filament,endstops,x,y,z,nozzle,nozzleTarget,bed,bedTarget,progress;
  public final int acknowledged; public final boolean released; public final boolean complete;
  public final boolean coldBed; public final boolean idleByteCounter, currentFileKnown, currentFileEmpty;
  private static String read(Map<String,String> m,String key){String v=m.get(key);return Protocol.accepted(v)?v:"";}
@@ -21,6 +21,7 @@ public final class Telemetry {
   state=value(match(status,"^MachineStatus:\\s*([^\\r\\n]+)",1));
   moveMode=value(match(status,"^MoveMode:\\s*([^\\r\\n]+)",1));
   led=value(match(status,"^LED:\\s*([01])\\b",1));
+  String ff=match(status,"^FilamentStatus:[ \t]*([^\r\n]+)",1).toLowerCase(Locale.ROOT);filament=ff.matches("ok|no filament|present|absent|0|1")?ff:"—";
   endstops=value(match(status,"^Endstop:\\s*([^\\r\\n]+)",1));
   x=value(match(position,"\\bX:\\s*"+N,1));y=value(match(position,"\\bY:\\s*"+N,1));z=value(match(position,"\\bZ:\\s*"+N,1));
   nozzle=value(match(temp,"\\bT0:\\s*"+N+"\\s*/\\s*"+N,1));nozzleTarget=value(match(temp,"\\bT0:\\s*"+N+"\\s*/\\s*"+N,2));
@@ -40,5 +41,5 @@ public final class Telemetry {
   int count=0;for(String q:Protocol.QUERIES)if(Protocol.accepted(replies.get(q)))count++;acknowledged=count;
   released=Protocol.controlReleased(replies.get("~M602"));complete=count==Protocol.QUERIES.length&&released&&Protocol.controlGranted(replies.get("Session"));
  }
- public String summary(){return "ack="+acknowledged+"/5; release="+released+"; state="+state+"; nozzle="+nozzle+"/"+nozzleTarget+"; bed="+bed+"/"+bedTarget+"; XYZ="+x+","+y+","+z+"; progress="+progress+"; move="+moveMode+"; idleByteCounter="+idleByteCounter+"; jobFileEvidence="+(currentFileKnown?(currentFileEmpty?"EMPTY":"PRESENT"):"UNKNOWN");}
+ public String summary(){return "ack="+acknowledged+"/5; release="+released+"; state="+state+"; nozzle="+nozzle+"/"+nozzleTarget+"; bed="+bed+"/"+bedTarget+"; XYZ="+x+","+y+","+z+"; progress="+progress+"; move="+moveMode+"; filament="+filament+"; idleByteCounter="+idleByteCounter+"; jobFileEvidence="+(currentFileKnown?(currentFileEmpty?"EMPTY":"PRESENT"):"UNKNOWN");}
 }

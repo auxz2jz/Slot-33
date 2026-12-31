@@ -79,3 +79,19 @@ Build with SDK 35 and build-tools; Java 8 bytecode via javac or ECJ. build.sh re
 
 ## v0.3.24 — experimental endstop-assisted return
 Native network Home was acknowledged without physical movement on the tested stock firmware. Use the touchscreen Home once, exit Move, and tap **Capture switch-verified Home**. The app requires two stationary idle readings with all three switches active. Move away with the existing app jog controls, confirming actual motion after each step. Tap **Next Home step** to return in supervised increments of no more than 5 mm, Z first then X and Y. Confirm each step; do not leave the printer unattended. An active switch near the saved reference stops approach on that axis. If a switch remains clear at the saved boundary or readings disagree, stop and use touchscreen Home; no blind seeking, coordinate reset or automatic retry. All previous diagnostics/testing and ordinary Home capture remain. This is a software-assisted return to a known same-session reference, not true firmware homing or real-time limit protection. Physical validation is pending.
+
+## v0.4.0 — full application acceptance candidate
+
+Seven tabs: Dashboard, Move, Print, Heat/Fan, Camera, Workshop, Testing. This is the complete first feature-set candidate, **not a hardware-verified production release**. The v0.3.24 experimental Home workflow remains unchanged and is still untested.
+
+| Area | Included |
+|---|---|
+| Dashboard | Discovery, model, connection, raw and mapped positions, temperatures °C/°F, endstops, job progress/filament status when reported; read-only background monitoring |
+| Move | Existing verified-reference captures and bounded X/Y/Z trials; supervised switch-assisted return, not firmware homing |
+| Print | Private local sliced-file library, bounded GX thumbnail, import/export, queue selection, manual upload and physically confirmed named start, monitored pause/resume/cancel, job history |
+| Heat/Fan | Independent cold/warm sensor qualification; supervised bed/nozzle targets and OFF controls; cold-idle fan candidate; chamber light |
+| Camera | Live stream and user-selected still image export |
+| Workshop | Spool and material records, cost estimates, nozzle/plate/accessory records, maintenance history, touchscreen filament and calibration guides |
+| Testing | Fourteen integrated acceptance groups, human PASS/FAIL/BLOCKED and separate automatic evidence, previous motion tests and full diagnostic export |
+
+Start with Testing > next test. All new protocol operations are candidates for the exact Adventurer III Pro software 2.0.9 profile. Upload never auto-starts. No automatic retry after an uncertain command. File start may immediately begin printing. Stay beside the printer, use its touchscreen if response is uncertain, and verify physical state before clearing any hold. Do not test heat unless both cold readings agree with independently measured dry room temperature (15–30°C); first low tests are 45°C nozzle and 35°C bed. Higher temperatures require independent observed warming evidence; caps 230°C nozzle and 80°C bed. No slicer, automatic print queue, remote filament loading/calibration, direct motor disable, custom firmware or arbitrary G-code. Printer storage is inspected on touchscreen; local file removal does not delete printer-side files. Diagnostics exclude private file names/payloads and camera images.
