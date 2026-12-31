@@ -146,12 +146,13 @@ final class StudioPanel {
  }
  Spinner spinner(LinearLayout c,String[] entries,int position){Spinner s=new Spinner(m);ArrayAdapter<String> a=new ArrayAdapter<>(m,android.R.layout.simple_spinner_dropdown_item,entries);s.setAdapter(a);s.setSelection(Math.max(0,Math.min(entries.length-1,position)));m.add(c,s,5);s.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int i,long id){m.log("USER_ACTION","workshop choice","","index="+i);}});return s;}
  void buildTesting(LinearLayout root){
-  LinearLayout c=m.card(root,"Test this version • integrated acceptance");
+  LinearLayout archive=new LinearLayout(m);archive.setOrientation(1);LinearLayout c=m.card(archive,"Earlier 0.4.0 acceptance checklist");
   help(c,"All tests are optional when unsafe or unsupported. Record blocked / fail instead of forcing a command. Progress is saved. The complete diagnostics export includes this checklist and network results.");
   testStatus=m.label("",14,m.ACCENT);m.add(c,testStatus,5);
   action(c,"Open next unrecorded test",()->nextTest());
   for(int i=0;i<TEST_NAMES.length;i++){final int idx=i;action(c,(i+1)+". "+TEST_NAMES[i],()->testDialog(idx));}
   action(c,"Export all diagnostics",()->m.export());
+  m.sectionToggle(root,archive,"previous acceptance checklist");
   LinearLayout recover=m.card(root,"Studio operation recovery");
   holdStatus=m.label("No operation hold",13,m.ACCENT);m.add(recover,holdStatus,5);
   recoverBtn=action(recover,"Verify printer cool, idle & stopped / clear studio hold",()->recover());help(recover,"Only use recovery on the same printer, after physically resolving any upload/print and turning heat off on the touchscreen. Two read-only readings are required. Does not clear older movement faults.");

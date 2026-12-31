@@ -29,3 +29,5 @@ PL-46A targeted policy test passed (format, heater/print/no-job guards, packet C
 | 14 Export | event counts, raw/sanitized telemetry, app audit, test outcomes | verify JSON saved |
 
 PL-46A–C complete in source. All 17 host regression suites passed, including new mock TCP transfer, job control, malformed ACK refusal, privacy and GX thumbnail checks. Final Android build signed and verified (same signer; version code 28). APK saved. Physical and Android runtime acceptance pending.
+
+PL-47 follow-up (v0.4.1): persist 41 individual test instructions/verdicts with tagged event context and independent sample checkpoints. Retain saved Home through ordinary local moves, normal jogs, continuous background telemetry and brief interruptions. Invalidate on identity change, suspected repeat contradiction/reset, unresolved motion, explicit disconnect or >60s monitoring gap, and print job. Report actual position uncertainty. Keep prior command/motion bounds and safeguards. 19 host suites passed, Android build signing passed; next PL-48 physical test via wizard and diagnostic review.
